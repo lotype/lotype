@@ -1,6 +1,7 @@
 use std::ops::Range;
 
 use super::{Container, ItemKind, Reader};
+use crate::block;
 
 /// If an unordered list item's raw Markdown begins with an unescaped `[>]`
 /// toggle marker followed by whitespace or end-of-line, returns the byte range
@@ -27,7 +28,7 @@ pub(super) fn toggle_marker_range(
         return None;
     }
     let after_box = i + 3;
-    match bytes.get(after_box) {
+    match bytes[..end].get(after_box) {
         None | Some(b'\n' | b'\r') => Some(i..after_box),
         Some(b' ' | b'\t') => Some(i..after_box + 1),
         Some(_) => None,
@@ -59,10 +60,11 @@ impl Reader {
         let no_content_yet = self.opened.is_empty()
             && self.described.is_none()
             && !self.in_file_link
-            && self
-                .leaf
-                .as_ref()
-                .is_none_or(|leaf| leaf.node.spans.is_empty());
+            && self.leaf.as_ref().is_none_or(|leaf| {
+                leaf.node.block_type == block::PARAGRAPH
+                    && !leaf.heading
+                    && leaf.node.spans.is_empty()
+            });
         let Some((
             Container::Item {
                 kind,

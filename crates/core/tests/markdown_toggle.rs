@@ -92,6 +92,20 @@ fn toggle_list_items_round_trip_without_confusing_bullets_or_links() {
         "bullet_list_item \"[link=https://example.com|>]\"\n"
     );
 
+    // Indented code blocks inside bullet items keep their `[>]` text and stay bullets.
+    for (indented, expected) in [
+        (
+            "-     [>] code",
+            "bullet_list_item \"\"\n  code_block \"[>] code\"\n",
+        ),
+        (
+            "-\t\t[>] code",
+            "bullet_list_item \"\"\n  code_block \"  [>] code\"\n",
+        ),
+    ] {
+        assert_eq!(shown(&read(indented)), expected, "{indented:?}");
+    }
+
     // A schema without `toggle_list_item` leaves `[>]` text untouched.
     let schema = Schema::new()
         .with_text_block("paragraph")

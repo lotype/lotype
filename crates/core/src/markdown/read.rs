@@ -258,16 +258,19 @@ impl Reader {
             // A heading goes in no list item, quote or alert: there it is
             // read as a paragraph, the text of a list item where it leads.
             Tag::Heading { .. } if self.nested() => {
+                self.cancel_pending_toggle();
                 self.open(Node::new(block::PARAGRAPH));
                 if let Some(leaf) = &mut self.leaf {
                     leaf.heading = true;
                 }
             }
             Tag::Heading { level, .. } => {
+                self.cancel_pending_toggle();
                 let level = (level as i64).min(MAX_HEADING_LEVEL);
                 self.open(Node::new(block::HEADING).with(attr::LEVEL, level));
             }
             Tag::CodeBlock(kind) => {
+                self.cancel_pending_toggle();
                 let mut node = Node::new(block::CODE_BLOCK);
                 if let CodeBlockKind::Fenced(info) = kind {
                     node.attrs = super::fence::parse_code_info(&info);
@@ -275,7 +278,10 @@ impl Reader {
                 }
                 self.open(node);
             }
-            Tag::HtmlBlock => self.open(Node::new(block::PARAGRAPH)),
+            Tag::HtmlBlock => {
+                self.cancel_pending_toggle();
+                self.open(Node::new(block::PARAGRAPH));
+            }
             Tag::BlockQuote(kind) => self.enter(Container::Quote(kind)),
             Tag::List(start) => {
                 let start = start.map(|start| i64::try_from(start).unwrap_or(1));
