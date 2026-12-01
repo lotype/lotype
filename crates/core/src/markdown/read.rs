@@ -1,16 +1,17 @@
 use std::borrow::Cow;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
+use std::ops::Range;
 
 use pulldown_cmark::{BlockQuoteKind, CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
 
+mod insert;
 mod media;
+mod toggle;
 
 use self::media::{Description, Media};
+use self::toggle::toggle_marker_range;
 use super::PAGE_BREAK;
-use crate::{
-    AlertKind, Atom, BlockId, Document, MAX_DEPTH, MAX_HEADING_LEVEL, Result, Schema, Span, Value,
-    attr, block,
-};
+use crate::{AlertKind, Atom, MAX_HEADING_LEVEL, Schema, Span, Value, attr, block};
 
 /// A block to make.
 pub(super) struct Node {
@@ -39,14 +40,26 @@ impl Node {
     }
 }
 
+/// The block type a Markdown list item becomes.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ItemKind {
+    Bullet,
+    Task(bool),
+    Toggle,
+}
+
 /// What holds blocks in Markdown.
 enum Container {
     Root,
     Quote(Option<BlockQuoteKind>),
     /// The number the next item starts at, for a numbered list.
     List(Option<i64>),
-    /// Whether the item is a task, and done.
-    Item(Option<bool>),
+    /// A list item, with its inferred kind and an optional raw-Markdown byte
+    /// range for an unescaped leading `[>]` toggle marker still to strip.
+    Item {
+        kind: ItemKind,
+        toggle_prefix: Option<Range<usize>>,
+    },
     Table,
     /// A row of a table, the one with its headings included.
     Row,
@@ -73,6 +86,7 @@ pub(super) struct Reader {
     in_file_link: bool,
     display_math: Option<String>,
     inline_math: Option<(String, String)>,
+    has_toggle: bool,
 }
 
 /// The marks Markdown has signs for. Code is not among them: it does not nest.
@@ -91,6 +105,7 @@ impl Reader {
             inline_math: schema
                 .inline_math_spec()
                 .map(|(spec, attr)| (spec.name().to_owned(), attr.to_owned())),
+            has_toggle: schema.block_spec(block::TOGGLE_LIST_ITEM).is_some(),
             ..Self::default()
         }
     }
@@ -237,7 +252,7 @@ impl Reader {
         self.marks[self.opened.pop()?].pop()
     }
 
-    fn start(&mut self, tag: Tag) {
+    fn start(&mut self, tag: Tag, markdown: &str, range: Range<usize>) {
         match tag {
             Tag::Paragraph => self.open(Node::new(block::PARAGRAPH)),
             // A heading goes in no list item, quote or alert: there it is
@@ -266,17 +281,41 @@ impl Reader {
                 let start = start.map(|start| i64::try_from(start).unwrap_or(1));
                 self.enter(Container::List(start));
             }
-            Tag::Item => self.enter(Container::Item(None)),
+            Tag::Item => {
+                let unordered = matches!(self.stack.last(), Some((Container::List(None), _)));
+                let toggle_prefix = (self.has_toggle && unordered)
+                    .then(|| toggle_marker_range(markdown, range))
+                    .flatten();
+                self.enter(Container::Item {
+                    kind: ItemKind::Bullet,
+                    toggle_prefix,
+                });
+            }
             Tag::Table(_) => self.enter(Container::Table),
             Tag::TableHead | Tag::TableRow => self.enter(Container::Row),
             Tag::TableCell => self.open(Node::new(block::TABLE_CELL)),
-            Tag::Emphasis => self.mark(ITALIC, true),
-            Tag::Strong => self.mark(BOLD, true),
-            Tag::Strikethrough => self.mark(STRIKE, true),
+            Tag::Emphasis => {
+                self.cancel_pending_toggle();
+                self.mark(ITALIC, true);
+            }
+            Tag::Strong => {
+                self.cancel_pending_toggle();
+                self.mark(BOLD, true);
+            }
+            Tag::Strikethrough => {
+                self.cancel_pending_toggle();
+                self.mark(STRIKE, true);
+            }
             Tag::Link {
                 dest_url, title, ..
-            } => self.start_link(&dest_url, &title),
-            Tag::Image { dest_url, .. } => self.start_image(&dest_url),
+            } => {
+                self.cancel_pending_toggle();
+                self.start_link(&dest_url, &title);
+            }
+            Tag::Image { dest_url, .. } => {
+                self.cancel_pending_toggle();
+                self.start_image(&dest_url);
+            }
             _ => {}
         }
     }
@@ -373,16 +412,21 @@ impl Reader {
                 node.children = nodes;
                 self.push(node);
             }
-            Container::Item(checked) => {
+            Container::Item { kind, .. } => {
                 let number = match self.stack.last_mut() {
                     Some((Container::List(Some(number)), _)) => Some(std::mem::replace(number, 1)),
                     _ => None,
                 };
-                let node = match (checked, number) {
-                    (Some(checked), _) => lead(block::CHECK_LIST_ITEM).with(attr::CHECKED, checked),
-                    (None, Some(1)) => lead(block::NUMBERED_LIST_ITEM),
-                    (None, Some(start)) => lead(block::NUMBERED_LIST_ITEM).with(attr::START, start),
-                    (None, None) => lead(block::BULLET_LIST_ITEM),
+                let node = match (kind, number) {
+                    (ItemKind::Task(checked), _) => {
+                        lead(block::CHECK_LIST_ITEM).with(attr::CHECKED, checked)
+                    }
+                    (ItemKind::Toggle, _) => lead(block::TOGGLE_LIST_ITEM),
+                    (ItemKind::Bullet, Some(1)) => lead(block::NUMBERED_LIST_ITEM),
+                    (ItemKind::Bullet, Some(start)) => {
+                        lead(block::NUMBERED_LIST_ITEM).with(attr::START, start)
+                    }
+                    (ItemKind::Bullet, None) => lead(block::BULLET_LIST_ITEM),
                 };
                 self.push(node);
             }
@@ -396,170 +440,61 @@ impl Reader {
             | Options::ENABLE_TABLES
             | Options::ENABLE_MATH;
         self.stack.push((Container::Root, Vec::new()));
-        for event in Parser::new_ext(markdown, options) {
+        for (event, range) in Parser::new_ext(markdown, options).into_offset_iter() {
             match event {
-                Event::Start(tag) => self.start(tag),
+                Event::Start(tag) => self.start(tag, markdown, range),
                 Event::End(tag) => self.end(tag),
-                Event::Text(text) | Event::Html(text) | Event::InlineHtml(text) => {
+                Event::Text(text) => {
+                    if let Some(rest) = self.strip_toggle_prefix(&text, range) {
+                        self.plain(rest, false);
+                    }
+                }
+                Event::Html(text) | Event::InlineHtml(text) => {
+                    self.cancel_pending_toggle();
                     self.plain(&text, false);
                 }
-                Event::Code(text) => self.plain(&text, true),
-                Event::InlineMath(text) => self.inline_math_event(&text),
-                Event::DisplayMath(text) => self.display_math_event(&text),
-                Event::FootnoteReference(label) => self.plain(&format!("[^{label}]"), false),
-                Event::SoftBreak => self.plain(" ", false),
+                Event::Code(text) => {
+                    self.cancel_pending_toggle();
+                    self.plain(&text, true);
+                }
+                Event::InlineMath(text) => {
+                    self.cancel_pending_toggle();
+                    self.inline_math_event(&text);
+                }
+                Event::DisplayMath(text) => {
+                    self.cancel_pending_toggle();
+                    self.display_math_event(&text);
+                }
+                Event::FootnoteReference(label) => {
+                    self.cancel_pending_toggle();
+                    self.plain(&format!("[^{label}]"), false);
+                }
+                Event::SoftBreak => {
+                    if !self.is_after_toggle_marker() {
+                        self.plain(" ", false);
+                    }
+                }
                 Event::HardBreak => self.plain("\n", false),
                 Event::Rule => {
                     self.close();
                     self.push(Node::new(block::DIVIDER));
                 }
                 Event::TaskListMarker(done) => {
-                    if let Some((Container::Item(checked), _)) = self.stack.last_mut() {
-                        *checked = Some(done);
+                    if let Some((
+                        Container::Item {
+                            kind,
+                            toggle_prefix,
+                        },
+                        _,
+                    )) = self.stack.last_mut()
+                    {
+                        *kind = ItemKind::Task(done);
+                        *toggle_prefix = None;
                     }
                 }
             }
         }
         self.close();
         self.stack.pop().map_or_else(Vec::new, |(_, nodes)| nodes)
-    }
-}
-
-impl Document {
-    /// Inserts the blocks that `markdown` describes among the children of
-    /// `parent`, from `index` on. Returns those it made at that level.
-    ///
-    /// Markdown is CommonMark with GitHub's alerts, task lists and
-    /// strikethrough. What the schema lacks is kept as plainly as it can be:
-    /// a block of a missing type becomes a paragraph, and a missing mark is
-    /// left off. Blocks nested deeper than the document allows, or under a
-    /// block that takes no children, follow that block instead.
-    pub fn insert_markdown(
-        &mut self,
-        parent: Option<BlockId>,
-        index: usize,
-        markdown: &str,
-    ) -> Result<Vec<BlockId>> {
-        self.batch(|doc| doc.read_markdown(parent, index, markdown))
-    }
-
-    fn read_markdown(
-        &mut self,
-        parent: Option<BlockId>,
-        index: usize,
-        markdown: &str,
-    ) -> Result<Vec<BlockId>> {
-        let top = parent;
-        let depth = top.map_or(Ok(0), |parent| self.depth(parent))?;
-        let mut next = HashMap::from([(top, index)]);
-        let mut made = Vec::new();
-        // In reading order: a block, what is in it, then the block after it.
-        let nodes = Reader::for_schema(self.schema()).read(markdown);
-        let mut stack: Vec<_> = nodes.into_iter().rev().map(|n| (top, depth, n)).collect();
-        while let Some((parent, depth, mut node)) = stack.pop() {
-            self.unfence(&mut node);
-            // A table that cannot be made, for want of room below it or of
-            // a type in the schema, is read as what is in it, like any block
-            // of a type the schema lacks. So are its rows and cells then:
-            // they only get here when their table was taken apart.
-            let lacks = |name: &str| self.schema().block_spec(name).is_none();
-            let unmade = node.block_type == block::TABLE
-                && (depth + 2 > MAX_DEPTH || lacks(block::TABLE_ROW) || lacks(block::TABLE_CELL));
-            let part = matches!(&*node.block_type, block::TABLE_ROW | block::TABLE_CELL);
-            // Nor is a heading in another block, where none goes.
-            let top_level = |name: &str| {
-                let spec = self.schema().block_spec(name);
-                spec.is_some_and(|spec| spec.is_top_level())
-            };
-            let nested = parent.is_some() && top_level(&node.block_type);
-            if unmade || part || nested || lacks(&node.block_type) {
-                node.keep_attachment_as_link();
-                // Without its type, its attributes mean nothing.
-                (node.block_type, node.attrs) = (block::PARAGRAPH.into(), Vec::new());
-                if node.spans.is_empty() {
-                    // It says nothing itself, so what is in it takes its place.
-                    let children = node.children.into_iter().rev();
-                    stack.extend(children.map(|child| (parent, depth, child)));
-                    continue;
-                }
-            }
-            if node.block_type == block::FILE {
-                // The link spans are kept for text-only consumers of the reader.
-                node.spans.clear();
-            }
-            if node.block_type == block::TABLE {
-                let index = next.entry(parent).or_insert(0);
-                let table = self.insert_rows(parent, *index, node.children)?;
-                *index += 1;
-                made.extend((parent == top).then_some(table));
-                continue;
-            }
-            let holds_text = self.holds_text(&node.block_type)?;
-            if !holds_text && !node.spans.is_empty() {
-                // The type holds no text here, so its text goes first inside it.
-                let mut text = Node::new(block::PARAGRAPH);
-                text.spans = std::mem::take(&mut node.spans);
-                node.children.insert(0, text);
-            }
-            let index = next.entry(parent).or_insert(0);
-            let block = self.insert_block(parent, *index, &node.block_type)?;
-            *index += 1;
-            if parent == top {
-                made.push(block);
-            }
-            for (key, value) in node.attrs {
-                self.set_attr(block, &key, value)?;
-            }
-            if holds_text {
-                self.fit_marks(&mut node.spans);
-                self.insert_spans(block, 0, &node.spans)?;
-            }
-            let nests = self.spec(block)?.allows_children() && depth + 1 < MAX_DEPTH;
-            let inside = if nests {
-                (Some(block), depth + 1)
-            } else {
-                (parent, depth)
-            };
-            let children = node.children.into_iter().rev();
-            stack.extend(children.map(|child| (inside.0, inside.1, child)));
-        }
-        Ok(made)
-    }
-}
-
-impl Document {
-    /// Leaves off the marks the schema lacks, or has with another kind of
-    /// value, and the atoms of types it lacks.
-    pub(crate) fn fit_marks(&self, spans: &mut Vec<Span>) {
-        spans.retain(|span| {
-            let atom = span.atom.as_ref();
-            atom.is_none_or(|atom| self.schema().inline_spec(&atom.name).is_some())
-        });
-        for span in spans {
-            let fits = |name: &String, value: &mut Value| {
-                let spec = self.mark_spec(name);
-                spec.is_ok_and(|spec| spec.check_value(value).is_ok())
-            };
-            span.marks.retain(fits);
-        }
-    }
-
-    /// Inserts a table with these rows of cells, as wide as its widest row.
-    fn insert_rows(
-        &mut self,
-        parent: Option<BlockId>,
-        index: usize,
-        rows: Vec<Node>,
-    ) -> Result<BlockId> {
-        let width = rows.iter().map(|row| row.children.len()).max();
-        let table = self.insert_table(parent, index, rows.len(), width.unwrap_or(0))?;
-        let (blocks, columns) = (self.children(Some(table))?, self.columns(table)?);
-        for (row, block) in rows.into_iter().zip(blocks) {
-            for (mut cell, column) in row.children.into_iter().zip(&columns) {
-                self.fit_marks(&mut cell.spans);
-                self.insert_spans(self.cell(block, *column)?, 0, &cell.spans)?;
-            }
-        }
-        Ok(table)
     }
 }

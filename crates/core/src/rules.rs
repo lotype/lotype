@@ -33,6 +33,7 @@ pub(crate) fn block_rule(typed: &str) -> Option<BlockRule> {
         ">" => return block(block::QUOTE),
         "[]" | "[ ]" => return Some(block_with(block::CHECK_LIST_ITEM, "checked", false)),
         "[x]" | "[X]" => return Some(block_with(block::CHECK_LIST_ITEM, "checked", true)),
+        "[>]" => return block(block::TOGGLE_LIST_ITEM),
         _ => {}
     }
     let level = marker.len() as i64;

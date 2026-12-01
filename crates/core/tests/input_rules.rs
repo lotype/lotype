@@ -25,6 +25,7 @@ fn markdown_at_the_start_of_a_paragraph_turns_it_into_that_block() {
         ("7. ", "numbered_list_item start=7 \"<a>title\"\n"),
         ("[] ", "check_list_item checked=false \"<a>title\"\n"),
         ("[x] ", "check_list_item checked=true \"<a>title\"\n"),
+        ("[>] ", "toggle_list_item \"<a>title\"\n"),
         ("> ", "quote \"<a>title\"\n"),
         ("``` ", "code_block \"<a>title\"\n"),
         ("```rust ", "code_block language=rust \"<a>title\"\n"),

@@ -366,7 +366,12 @@ impl Schema {
                 "tasks (`- [ ] task`)",
                 &[attr::CHECKED],
             ),
-            (block::TOGGLE_LIST_ITEM, Role::Toggle, "", &[]),
+            (
+                block::TOGGLE_LIST_ITEM,
+                Role::Toggle,
+                "toggle items (`- [>] title`)",
+                &[],
+            ),
             (block::QUOTE, Role::Wrapper, "quotes (`> text`)", &[]),
         ];
         for (name, role, hint, attrs) in texts {
@@ -403,7 +408,11 @@ impl Schema {
                 &[attr::URL, attr::CAPTION],
             ),
             (block::FILE, "", &[attr::NAME, attr::URL]),
-            (block::PAGE_BREAK, "", &[]),
+            (
+                block::PAGE_BREAK,
+                "page breaks (`<!-- page-break -->`)",
+                &[],
+            ),
             (block::TABLE_ROW, "", &[]),
         ];
         for (name, hint, attrs) in voids {

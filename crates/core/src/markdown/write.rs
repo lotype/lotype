@@ -17,7 +17,7 @@ impl Document {
     /// and strikethrough.
     ///
     /// Markdown cannot say everything a document holds. Underline and colors
-    /// are left off, a toggle list item reads as a bullet, and
+    /// are left off, and
     /// blocks nested in a block that is no list item, quote or alert
     /// follow it instead. Space at the ends of a block's text, empty
     /// paragraphs, and the difference between a list item without text and
@@ -103,7 +103,8 @@ impl Document {
             let block_type = self.block_type(block).unwrap_or_default();
             number = self.list_number(block, number);
             let marker = match block_type.as_str() {
-                block::BULLET_LIST_ITEM | block::TOGGLE_LIST_ITEM => "- ".to_owned(),
+                block::BULLET_LIST_ITEM => "- ".to_owned(),
+                block::TOGGLE_LIST_ITEM => "- [>] ".to_owned(),
                 block::NUMBERED_LIST_ITEM => format!("{}. ", number.unwrap_or(1)),
                 block::CHECK_LIST_ITEM => match self.attr(block, attr::CHECKED) {
                     Ok(Some(Value::Bool(true))) => "- [x] ".to_owned(),
