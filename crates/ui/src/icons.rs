@@ -49,6 +49,7 @@ icons! {
     FILE = "file",
     PLUS = "plus",
     GRIP = "grip-vertical",
+    TRASH = "trash-2",
     SIGMA = "sigma",
 }
 

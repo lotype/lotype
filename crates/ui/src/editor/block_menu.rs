@@ -6,11 +6,12 @@ use gpui::{
     AnyElement, ClickEvent, Context, Div, MouseButton, MouseDownEvent, anchored, deferred, div,
     prelude::*, px,
 };
-use gpui_component::list::ListItem;
-use gpui_component::{ActiveTheme, ThemeStyled, v_flex};
+use gpui_component::button::{Button, ButtonCustomVariant, ButtonVariants};
+use gpui_component::{ActiveTheme, Sizable, ThemeStyled, v_flex};
 use lotype_core::{BlockColor, BlockId, COLOR_NAMES, Selection, Value};
 
 use super::EditorView;
+use crate::icons::{self, icon};
 use crate::marks::color;
 
 impl EditorView {
@@ -60,6 +61,7 @@ impl EditorView {
         let colored = spec.is_some_and(|spec| spec.takes_style());
         let delete = cx.listener(move |view: &mut Self, _: &ClickEvent, window, cx| {
             view.side_menu.menu = None;
+            view.press(window, cx);
             view.delete_from_menu(block);
             view.selection_changed(window, cx);
         });
@@ -70,6 +72,21 @@ impl EditorView {
             }
         });
         let muted = cx.theme().muted_foreground;
+        let danger = cx.theme().danger;
+        let danger_style = ButtonCustomVariant::new(cx)
+            .color(danger.opacity(0.12))
+            .foreground(danger)
+            .hover(danger.opacity(0.22))
+            .active(danger.opacity(0.32));
+        let delete_button = Button::new("block-menu-delete")
+            .small()
+            .tab_stop(false)
+            .custom(danger_style)
+            .bg(danger.opacity(0.12))
+            .cursor_pointer()
+            .icon(icon(icons::TRASH))
+            .label("Delete")
+            .on_click(delete);
         let title = move |text: &'static str| {
             div()
                 .px_2()
@@ -85,13 +102,11 @@ impl EditorView {
             .on_mouse_down_out(close)
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(
-                div()
-                    .debug_selector(|| "block-menu-delete".to_owned())
-                    .child(
-                        ListItem::new("block-menu-delete")
-                            .child("Delete")
-                            .on_click(delete),
-                    ),
+                div().px_2().py_1().flex().child(
+                    div()
+                        .debug_selector(|| "block-menu-delete".to_owned())
+                        .child(delete_button),
+                ),
             )
             .when(colored, |menu| {
                 menu.child(title("Text"))

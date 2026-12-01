@@ -304,3 +304,15 @@ fn a_second_click_on_the_handle_closes_the_block_menu(cx: &mut TestAppContext) {
     ed.cx.simulate_click(handle, Modifiers::none());
     assert!(find(&mut ed, "block-menu-delete").is_some());
 }
+
+#[gpui::test]
+fn the_block_menu_delete_commits_active_ime_composition_and_can_be_undone(cx: &mut TestAppContext) {
+    let mut ed = EditorTestContext::new(cx, blocks![p!["one"], p!["two"], p!["three<a>"]]);
+    ed.ime_compose("日本", None);
+    open_menu(&mut ed, 1);
+    tap(&mut ed, "block-menu-delete");
+    assert_eq!(ed.ime_state(), ("one".into(), None));
+    ed.assert(blocks![p!["one<a>"], p!["three日本"]]);
+    ed.keys("cmd-z");
+    ed.assert(blocks![p!["one"], p!["two"], p!["three日本"]]);
+}

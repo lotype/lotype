@@ -270,8 +270,8 @@ impl EditorView {
             return None;
         }
         let add = cx.listener(move |view: &mut Self, _: &ClickEvent, window, cx| {
+            view.press(window, cx);
             view.add_below(block);
-            window.focus(&view.focus, cx);
             view.selection_changed(window, cx);
         });
         let hold = cx.listener(move |view: &mut Self, event: &MouseDownEvent, window, cx| {
@@ -295,6 +295,7 @@ impl EditorView {
             // Its icon is three quarters of it, as big as the handle's.
             .with_size(px(24.))
             .tab_stop(false)
+            .cursor_pointer()
             .icon(icon(icons::PLUS))
             .tooltip("Add a block below")
             .on_click(add);
