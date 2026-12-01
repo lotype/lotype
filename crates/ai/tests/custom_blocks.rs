@@ -245,3 +245,85 @@ fn a_model_is_told_of_display_and_inline_math_and_edits_equations() {
     );
     assert_eq!(doc.plain_text(blocks[2]).unwrap(), "x = 1\n\ny = 2");
 }
+
+#[test]
+fn a_model_is_told_of_toggle_items_and_page_breaks_and_edits_them() {
+    let mut doc = Document::new(Schema::builtin());
+    let made = doc.insert_markdown(None, 0, "Intro.").unwrap();
+    let mut main = Editor::new(doc);
+
+    let mut session = AiSession::new(&main).unwrap();
+    let request = session.prompt("Add FAQ toggle and page break").unwrap();
+    assert!(
+        request.system.contains("toggle items (`- [>] title`)"),
+        "{}",
+        request.system
+    );
+    assert!(
+        request
+            .system
+            .contains("page breaks (`<!-- page-break -->`)"),
+        "{}",
+        request.system
+    );
+
+    call(
+        &mut session,
+        "1",
+        "add",
+        json!({
+            "referenceId": made[0].to_string(),
+            "position": "after",
+            "blocks": [
+                "<!-- page-break -->",
+                "- [>] FAQ question\n\n  Hidden answer."
+            ],
+        }),
+    );
+    session.feed(LlmEvent::Done).unwrap();
+    assert_eq!(session.state(), &AiState::Reviewing);
+    session.accept(&mut main).unwrap();
+
+    let blocks = main.document().blocks();
+    let kinds: Vec<_> = blocks
+        .iter()
+        .map(|b| main.document().block_type(*b).unwrap())
+        .collect();
+    assert_eq!(
+        kinds,
+        ["paragraph", "page_break", "toggle_list_item", "paragraph"]
+    );
+    let page_break = blocks[1];
+    let toggle = blocks[2];
+    let child = blocks[3];
+    assert_eq!(main.document().parent(child).unwrap(), Some(toggle));
+    assert_eq!(main.document().plain_text(toggle).unwrap(), "FAQ question");
+    assert_eq!(main.document().plain_text(child).unwrap(), "Hidden answer.");
+
+    // Updating the toggle title preserves its block type and nested child, and page_break can be deleted.
+    let mut session = AiSession::new(&main).unwrap();
+    session
+        .prompt("Rename toggle and remove page break")
+        .unwrap();
+    call(
+        &mut session,
+        "1",
+        "update",
+        update(toggle, "- [>] Updated FAQ"),
+    );
+    call(
+        &mut session,
+        "2",
+        "delete",
+        json!({"id": page_break.to_string()}),
+    );
+    session.feed(LlmEvent::Done).unwrap();
+    session.accept(&mut main).unwrap();
+
+    let doc = main.document();
+    assert!(!doc.contains(page_break));
+    assert_eq!(doc.block_type(toggle).unwrap(), block::TOGGLE_LIST_ITEM);
+    assert_eq!(doc.plain_text(toggle).unwrap(), "Updated FAQ");
+    assert_eq!(doc.children(Some(toggle)).unwrap(), [child]);
+    assert_eq!(doc.plain_text(child).unwrap(), "Hidden answer.");
+}
