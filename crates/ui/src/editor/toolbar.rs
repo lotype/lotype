@@ -11,7 +11,7 @@ use gpui::{
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::{ActiveTheme, Selectable, Sizable, ThemeStyled, h_flex};
-use lotype_core::{Align, BlockId, Pos, Selection, Value, mark};
+use lotype_core::{Align, BlockId, Document, Pos, Role, Selection, Value, mark};
 
 use super::EditorView;
 use super::popup::{Placement, popup};
@@ -89,9 +89,22 @@ fn separator(cx: &App) -> Div {
     div().w(px(1.)).h(px(16.)).mx_1().bg(cx.theme().border)
 }
 
+/// Whether every selected segment lies in a code-role block, where rich-text
+/// formatting actions do not apply.
+fn is_code_selection(doc: &Document, from: Pos, to: Pos) -> bool {
+    let is_code = |block: BlockId| doc.role(block) == Role::Code;
+    let Ok(segments) = doc.segments(from, to) else {
+        return false;
+    };
+    if segments.is_empty() {
+        return is_code(from.block) && is_code(to.block);
+    }
+    segments.into_iter().all(|(block, _)| is_code(block))
+}
+
 impl EditorView {
-    /// The selected text, when it is some, not being dragged out, and allowed
-    /// by every registered toolbar filter.
+    /// The selected text, when it is some, not being dragged out, not wholly
+    /// inside code blocks, and allowed by every registered toolbar filter.
     pub(super) fn selected_text(&self) -> Option<(Pos, Pos)> {
         let Some(Selection::Text { anchor, head }) = self.editor.selection() else {
             return None;
@@ -101,6 +114,9 @@ impl EditorView {
         let shown = anchor != head && !cell && !self.dragging && self.composition.is_none();
         let doc = self.editor.document();
         let (from, to) = shown.then(|| doc.ordered(*anchor, *head).ok())??;
+        if is_code_selection(doc, from, to) {
+            return None;
+        }
         let allowed = self
             .toolbar_filters
             .iter()

@@ -191,3 +191,23 @@ fn the_color_dropdown_hangs_from_its_button(cx: &mut TestAppContext) {
     );
     assert!(first.top() > button.bottom());
 }
+
+#[gpui::test]
+fn a_selection_in_a_code_block_does_not_show_the_toolbar(cx: &mut TestAppContext) {
+    let code = lotype_core::test_support::block("code_block", vec!["let <a>x<b> = 1;".into()]);
+    let mut ed = EditorTestContext::new(cx, blocks![p!["intro"], code]);
+    assert!(button(&mut ed, "toolbar-bold").is_none());
+    assert!(button(&mut ed, "toolbar-link").is_none());
+    assert!(button(&mut ed, "toolbar-block-type").is_none());
+
+    // Spanning two code blocks still hides the formatting toolbar.
+    let first = lotype_core::test_support::block("code_block", vec!["<a>fn a()".into()]);
+    let second = lotype_core::test_support::block("code_block", vec!["fn b()<b>".into()]);
+    let mut across_code = EditorTestContext::new(cx, blocks![first, second]);
+    assert!(button(&mut across_code, "toolbar-bold").is_none());
+
+    // Including normal paragraph text alongside code still allows formatting it.
+    let tail = lotype_core::test_support::block("code_block", vec!["let <b>x = 1;".into()]);
+    let mut mixed = EditorTestContext::new(cx, blocks![p!["in<a>tro"], tail]);
+    assert!(button(&mut mixed, "toolbar-bold").is_some());
+}
