@@ -381,3 +381,98 @@ fn a_long_image_caption_wraps_in_a_narrow_window(cx: &mut TestAppContext) {
     let line = editor.cx.update(|window, _| window.line_height());
     assert!(title.size.height > line);
 }
+
+#[gpui::test]
+fn a_file_block_can_be_removed_from_its_card_and_undone(cx: &mut TestAppContext) {
+    let mut editor = EditorTestContext::new(
+        cx,
+        blocks![
+            p!["before"],
+            block("file", vec![])
+                .attr("url", "https://example.com/report.pdf")
+                .attr("name", "Report"),
+            p!["after"],
+        ],
+    );
+    click(&mut editor, "media-remove");
+    editor.assert(blocks![p!["before<a>"], p!["after"]]);
+    // The editor regains focus immediately after removing the card.
+    editor.type_text("!");
+    editor.assert(blocks![p!["before!<a>"], p!["after"]]);
+
+    // An empty file block also shows Remove and can be undone as one step.
+    let mut empty = EditorTestContext::new(cx, blocks![p!["<a>"]]);
+    empty.type_text("/file");
+    empty.keys("enter");
+    let file = empty.editor(|editor| editor.document().blocks()[0]);
+    click(&mut empty, "media-remove");
+    assert!(empty.editor(|editor| BlockKind::of(editor.document(), file).is_none()));
+    empty.view.update(empty.cx, |view, cx| {
+        assert!(view.update_editor(cx, |editor| editor.undo().unwrap()));
+    });
+    assert!(empty.editor(|editor| matches!(
+        BlockKind::of(editor.document(), file),
+        Some(BlockKind::File { .. })
+    )));
+}
+
+#[gpui::test]
+fn a_media_block_can_be_removed_from_its_edit_form(cx: &mut TestAppContext) {
+    let mut editor = EditorTestContext::new(
+        cx,
+        blocks![
+            p!["before"],
+            block("image", vec![])
+                .attr("url", "https://example.com/logo.png")
+                .attr("caption", "Logo"),
+            p!["after"],
+        ],
+    );
+    click(&mut editor, "media-edit");
+    assert!(editor.cx.debug_bounds("media-reference").is_some());
+    assert!(editor.cx.debug_bounds("media-remove").is_some());
+    click(&mut editor, "media-remove");
+    assert!(editor.cx.debug_bounds("media-reference").is_none());
+    editor.assert(blocks![p!["before<a>"], p!["after"]]);
+    editor.type_text("!");
+    editor.assert(blocks![p!["before!<a>"], p!["after"]]);
+}
+
+#[gpui::test]
+fn removing_from_the_form_is_blocked_while_importing(cx: &mut TestAppContext) {
+    use std::time::Duration;
+
+    let import_time = Duration::from_millis(20);
+    let mut editor = EditorTestContext::with_view(cx, |cx| {
+        EditorView::new(editor(blocks![p!["<a>"]]), cx).with_media_importer(move |_, cx| {
+            let executor = cx.background_executor();
+            let finished = executor.timer(import_time);
+            executor.spawn(async move {
+                finished.await;
+                Ok("assets:spec".into())
+            })
+        })
+    });
+    editor.type_text("/file");
+    editor.keys("enter");
+    let file = editor.editor(|editor| editor.document().blocks()[0]);
+    click(&mut editor, "media-edit");
+    click(&mut editor, "media-browse");
+    editor
+        .cx
+        .simulate_path_prompt_response(|_| Some(vec![PathBuf::from("/test/spec.pdf")]));
+    editor.settle();
+    click(&mut editor, "media-save");
+    click(&mut editor, "media-remove");
+    assert!(editor.editor(|editor| BlockKind::of(editor.document(), file).is_some()));
+    assert!(editor.cx.debug_bounds("media-reference").is_some());
+    editor.cx.executor().advance_clock(import_time);
+    editor.settle();
+    assert_eq!(
+        editor.editor(|editor| BlockKind::of(editor.document(), file)),
+        Some(BlockKind::File {
+            url: "assets:spec".into(),
+            name: "spec.pdf".into(),
+        })
+    );
+}

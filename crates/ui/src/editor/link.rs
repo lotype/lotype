@@ -4,10 +4,10 @@
 //! editor keeps its selection meanwhile, following any peer's edits.
 
 use gpui::{
-    AnyElement, ClickEvent, Context, Entity, KeyDownEvent, MouseButton, Subscription, Window, div,
-    prelude::*, px,
+    AnyElement, App, ClickEvent, Context, Entity, FocusHandle, KeyDownEvent, MouseButton,
+    Subscription, Window, div, prelude::*, px,
 };
-use gpui_component::button::{Button, ButtonVariants};
+use gpui_component::button::{Button, ButtonCustomVariant, ButtonVariants};
 use gpui_component::input::{Input, InputEvent, InputState};
 use gpui_component::{ActiveTheme, Sizable, ThemeStyled, h_flex};
 use lotype_core::mark::LINK;
@@ -19,10 +19,35 @@ use super::popup::{Placement, popup};
 /// The links' state between frames.
 #[derive(Default)]
 pub(crate) struct Links {
-    /// The field for an address, while it is open, and what it listens to.
-    field: Option<(Entity<InputState>, Subscription)>,
+    /// The field for an address, while it is open.
+    field: Option<LinkField>,
     /// The start of the text the field or the toolbar goes under.
     pub(super) place: Placement,
+}
+
+/// An open address field, its focus scope, and its event subscriptions.
+struct LinkField {
+    input: Entity<InputState>,
+    focus: FocusHandle,
+    /// Whether the selection already carried a link when the field opened.
+    has_link: bool,
+    _watches: [Subscription; 2],
+}
+
+/// A soft danger button for destructive link actions.
+fn danger_button(id: &'static str, label: &'static str, cx: &App) -> Button {
+    let danger = cx.theme().danger;
+    let style = ButtonCustomVariant::new(cx)
+        .color(danger.opacity(0.12))
+        .foreground(danger)
+        .hover(danger.opacity(0.22))
+        .active(danger.opacity(0.32));
+    Button::new(id)
+        .small()
+        .tab_stop(false)
+        .custom(style)
+        .bg(danger.opacity(0.12))
+        .label(label)
 }
 
 /// Whether opening `url` stays on the web or in mail: a peer's link must not
@@ -75,25 +100,28 @@ impl EditorView {
             let input = InputState::new(window, cx).placeholder("https://");
             input.default_value(url.to_owned())
         });
-        let events = cx.subscribe_in(
-            &input,
-            window,
-            |view, input, event, window, cx| match event {
-                InputEvent::PressEnter { .. } => {
-                    let url = input.read(cx).value().trim().to_owned();
-                    view.close_link_field(Some(url), window, cx);
-                    window.focus(&view.focus, cx);
-                }
-                // The focus went elsewhere, where it stays. A window that is
-                // no longer active gives the field its focus back later.
-                InputEvent::Blur if window.is_window_active() => {
-                    view.close_link_field(None, window, cx);
-                }
-                _ => {}
-            },
-        );
+        let events = cx.subscribe_in(&input, window, |view, input, event, window, cx| {
+            if matches!(event, InputEvent::PressEnter { .. }) {
+                let url = input.read(cx).value().trim().to_owned();
+                view.close_link_field(Some(url), window, cx);
+                window.focus(&view.focus, cx);
+            }
+        });
+        let focus = cx.focus_handle();
+        // The focus left the field and its actions. A window that is no longer
+        // active gives the field its focus back later.
+        let blur = cx.on_focus_out(&focus, window, |view, _, window, cx| {
+            if window.is_window_active() {
+                view.close_link_field(None, window, cx);
+            }
+        });
         input.update(cx, |input, cx| input.focus(window, cx));
-        self.links.field = Some((input, events));
+        self.links.field = Some(LinkField {
+            input,
+            focus,
+            has_link: !url.is_empty(),
+            _watches: [events, blur],
+        });
         cx.notify();
     }
 
@@ -114,7 +142,7 @@ impl EditorView {
             self.editor.selection(),
             Some(Selection::Text { anchor, head }) if anchor != head
         );
-        if let Some(url) = url.filter(|_| ranged) {
+        if let Some(url) = url.filter(|_| ranged && self.ai.session.is_none()) {
             let value = (!url.is_empty()).then_some(Value::Str(url));
             self.editor.set_mark(LINK, value).ok();
         }
@@ -146,7 +174,10 @@ impl EditorView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        let input = self.links.field.as_ref()?.0.clone();
+        let field = self.links.field.as_ref()?;
+        let input = field.input.clone();
+        let focus = field.focus.clone();
+        let has_link = field.has_link;
         let at = self.links.place.get(window)?;
         let escape = cx.listener(|view: &mut Self, event: &KeyDownEvent, window, cx| {
             if event.keystroke.key == "escape" {
@@ -155,15 +186,48 @@ impl EditorView {
                 window.focus(&view.focus, cx);
             }
         });
+        let save = cx.listener(|view: &mut Self, _: &ClickEvent, window, cx| {
+            let Some(field) = &view.links.field else {
+                return;
+            };
+            let url = field.input.read(cx).value().trim().to_owned();
+            view.close_link_field(Some(url), window, cx);
+            window.focus(&view.focus, cx);
+        });
+        let remove = has_link.then(|| {
+            let click = cx.listener(|view: &mut Self, _: &ClickEvent, window, cx| {
+                view.close_link_field(Some(String::new()), window, cx);
+                window.focus(&view.focus, cx);
+            });
+            div()
+                .debug_selector(|| "link-remove".to_owned())
+                .child(danger_button("link-field-remove", "Remove", cx).on_click(click))
+        });
+        let save_button = Button::new("link-save")
+            .primary()
+            .small()
+            .tab_stop(false)
+            .label("Save")
+            .on_click(save);
+        let width = if has_link { px(400.) } else { px(350.) };
         let field = h_flex()
             .popover_style(cx)
             .occlude()
             .p_1()
-            .w(px(300.))
+            .gap_1()
+            .items_center()
+            .w(width)
+            .track_focus(&focus)
             .debug_selector(|| "link-field".to_owned())
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_key_down(escape)
-            .child(Input::new(&input).small());
+            .child(div().flex_1().min_w_0().child(Input::new(&input).small()))
+            .child(
+                div()
+                    .debug_selector(|| "link-save".to_owned())
+                    .child(save_button),
+            )
+            .children(remove);
         Some(popup(at, false, field))
     }
 
@@ -235,6 +299,7 @@ impl EditorView {
             .debug_selector(|| "link-toolbar".to_owned())
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(div().px_2().text_color(cx.theme().link).child(shown))
+            .children(open)
             .child(
                 div()
                     .debug_selector(|| "link-edit".to_owned())
@@ -243,9 +308,8 @@ impl EditorView {
             .child(
                 div()
                     .debug_selector(|| "link-remove".to_owned())
-                    .child(button("link-remove", "Remove").on_click(remove)),
-            )
-            .children(open);
+                    .child(danger_button("link-remove", "Remove", cx).on_click(remove)),
+            );
         Some(popup(at, false, bar))
     }
 }

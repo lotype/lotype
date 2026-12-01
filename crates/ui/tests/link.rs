@@ -119,3 +119,55 @@ fn an_address_for_text_a_peer_deleted_links_nothing(cx: &mut TestAppContext) {
     ed.type_text("x");
     ed.assert(blocks![p!["see x<a> here"]]);
 }
+
+#[gpui::test]
+fn the_link_field_saves_and_removes_with_its_buttons(cx: &mut TestAppContext) {
+    let mut ed = EditorTestContext::new(cx, blocks![p!["see <a>docs<b> here"]]);
+    ed.cx.update(|window, _| window.activate_window());
+    click(&mut ed, "toolbar-link");
+    assert!(at(&mut ed, "link-field").is_some());
+    assert!(at(&mut ed, "link-save").is_some());
+    assert!(at(&mut ed, "link-remove").is_none());
+    ed.cx.simulate_input("https://lotype.dev");
+    click(&mut ed, "link-save");
+    let docs = marked("link", "https://lotype.dev", vec!["<a>docs<b>".into()]);
+    ed.assert(blocks![p!["see ", docs, " here"]]);
+    assert!(at(&mut ed, "link-field").is_none());
+
+    // Place caret inside the link, reopen the field, and remove from it.
+    ed.keys("left right");
+    click(&mut ed, "link-edit");
+    assert!(at(&mut ed, "link-field").is_some());
+    assert!(at(&mut ed, "link-save").is_some());
+    assert!(at(&mut ed, "link-remove").is_some());
+    click(&mut ed, "link-remove");
+    assert!(at(&mut ed, "link-field").is_none());
+    ed.assert(blocks![p!["see <a>docs<b> here"]]);
+    // The editor has focus again.
+    ed.keys("right");
+    ed.assert(blocks![p!["see docs<a> here"]]);
+}
+
+#[gpui::test]
+fn clicking_outside_the_link_field_discards_edits(cx: &mut TestAppContext) {
+    let docs = marked("link", "https://a.b", vec!["do<a>cs".into()]);
+    let mut ed = EditorTestContext::new(cx, blocks![p!["see ", docs, " here"]]);
+    ed.cx.update(|window, _| window.activate_window());
+    click(&mut ed, "link-edit");
+    assert!(at(&mut ed, "link-field").is_some());
+    ed.keys("cmd-a");
+    ed.cx.simulate_input("https://draft.example");
+    // Clicking the editor outside the popup closes the field without saving.
+    let block = ed.editor(|editor| editor.document().blocks()[0]);
+    let start = ed
+        .view
+        .update(ed.cx, |view, _| view.text_bounds(block).unwrap().origin);
+    ed.cx.simulate_click(
+        gpui::point(start.x + gpui::px(2.), start.y + gpui::px(4.)),
+        Modifiers::none(),
+    );
+    ed.settle();
+    assert!(at(&mut ed, "link-field").is_none());
+    let docs = marked("link", "https://a.b", vec!["docs".into()]);
+    ed.assert(blocks![p!["<a>see ", docs, " here"]]);
+}

@@ -11,7 +11,7 @@ use gpui_component::input::{Input, InputEvent, InputState};
 use gpui_component::{ActiveTheme, Disableable, Sizable, h_flex};
 use lotype_core::{BlockId, block};
 
-use super::{Attachment, EditorView, Kind, control, panel};
+use super::{Attachment, EditorView, Kind, control, danger_control, panel};
 use crate::editor::canvas::Row;
 
 const STALE: &str = "This block changed. Cancel and reopen it to see the latest version.";
@@ -33,6 +33,12 @@ pub(super) struct Form {
     busy: Option<Busy>,
     error: Option<String>,
     reveal: bool,
+}
+
+impl Form {
+    pub(super) fn is_busy(&self) -> bool {
+        self.busy.is_some()
+    }
 }
 
 impl EditorView {
@@ -310,6 +316,14 @@ impl EditorView {
             .on_click(
                 cx.listener(|view, _: &ClickEvent, window, cx| view.close_media_form(window, cx)),
             );
+        let remove = danger_control("media-remove", "Remove", cx)
+            .disabled(busy)
+            .on_click(cx.listener(|view, _: &ClickEvent, window, cx| {
+                let Some(block) = view.media.form.as_ref().map(|form| form.block) else {
+                    return;
+                };
+                view.remove_media_block(block, window, cx);
+            }));
         let browse = self.media.importer.is_some().then(|| {
             control("media-browse", "Choose file")
                 .disabled(busy)
@@ -348,11 +362,19 @@ impl EditorView {
             )
             .child(
                 h_flex()
+                    .w_full()
                     .gap_2()
                     .flex_wrap()
-                    .children(browse)
-                    .child(save)
-                    .child(cancel),
+                    .justify_between()
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .flex_wrap()
+                            .children(browse)
+                            .child(save)
+                            .child(cancel),
+                    )
+                    .child(remove),
             )
             .children(form.error.as_ref().map(|error| {
                 div()
