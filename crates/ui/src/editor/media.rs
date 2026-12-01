@@ -130,6 +130,7 @@ impl EditorView {
         {
             return;
         }
+        self.press(window, cx);
         if self
             .editor
             .set_selection(Some(Selection::Blocks(vec![block])))
@@ -137,7 +138,6 @@ impl EditorView {
         {
             self.media.form = None;
             self.delete_selection();
-            window.focus(&self.focus, cx);
             self.selection_changed(window, cx);
         }
     }

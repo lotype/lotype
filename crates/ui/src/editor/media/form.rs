@@ -296,6 +296,22 @@ impl EditorView {
         cx.notify();
     }
 
+    fn remove_media_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(form) = &mut self.media.form else {
+            return;
+        };
+        if form.busy.is_some() || self.ai.session.is_some() {
+            return;
+        }
+        if Attachment::read(self.editor.document(), form.block).as_ref() != Some(&form.original) {
+            form.error = Some(STALE.into());
+            cx.notify();
+            return;
+        }
+        let block = form.block;
+        self.remove_media_block(block, window, cx);
+    }
+
     pub(super) fn media_form(&self, form: &Form, cx: &mut Context<Self>) -> impl IntoElement {
         let busy = form.busy.is_some();
         let importing = matches!(form.busy, Some(Busy::Importing { .. }));
@@ -318,12 +334,9 @@ impl EditorView {
             );
         let remove = danger_control("media-remove", "Remove", cx)
             .disabled(busy)
-            .on_click(cx.listener(|view, _: &ClickEvent, window, cx| {
-                let Some(block) = view.media.form.as_ref().map(|form| form.block) else {
-                    return;
-                };
-                view.remove_media_block(block, window, cx);
-            }));
+            .on_click(
+                cx.listener(|view, _: &ClickEvent, window, cx| view.remove_media_form(window, cx)),
+            );
         let browse = self.media.importer.is_some().then(|| {
             control("media-browse", "Choose file")
                 .disabled(busy)
