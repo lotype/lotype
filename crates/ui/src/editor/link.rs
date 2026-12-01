@@ -34,6 +34,23 @@ struct LinkField {
     _watches: [Subscription; 2],
 }
 
+/// A solid accent button for confirming link edits.
+fn accent_button(id: &'static str, label: &'static str, cx: &App) -> Button {
+    let accent = cx.theme().blue;
+    let style = ButtonCustomVariant::new(cx)
+        .color(accent)
+        .foreground(cx.theme().background)
+        .hover(accent.opacity(0.9))
+        .active(accent.opacity(0.8));
+    Button::new(id)
+        .small()
+        .tab_stop(false)
+        .custom(style)
+        .bg(accent)
+        .cursor_pointer()
+        .label(label)
+}
+
 /// A soft danger button for destructive link actions.
 fn danger_button(id: &'static str, label: &'static str, cx: &App) -> Button {
     let danger = cx.theme().danger;
@@ -47,6 +64,7 @@ fn danger_button(id: &'static str, label: &'static str, cx: &App) -> Button {
         .tab_stop(false)
         .custom(style)
         .bg(danger.opacity(0.12))
+        .cursor_pointer()
         .label(label)
 }
 
@@ -203,12 +221,7 @@ impl EditorView {
                 .debug_selector(|| "link-remove".to_owned())
                 .child(danger_button("link-field-remove", "Remove", cx).on_click(click))
         });
-        let save_button = Button::new("link-save")
-            .primary()
-            .small()
-            .tab_stop(false)
-            .label("Save")
-            .on_click(save);
+        let save_button = accent_button("link-save", "Save", cx).on_click(save);
         let width = if has_link { px(400.) } else { px(350.) };
         let field = h_flex()
             .popover_style(cx)
@@ -278,7 +291,12 @@ impl EditorView {
             view.selection_changed(window, cx);
         });
         let button = |id: &'static str, label: &'static str| {
-            Button::new(id).ghost().small().tab_stop(false).label(label)
+            Button::new(id)
+                .ghost()
+                .small()
+                .tab_stop(false)
+                .cursor_pointer()
+                .label(label)
         };
         let shown: String = match url.char_indices().nth(40) {
             Some((cut, _)) => format!("{}…", &url[..cut]),

@@ -10,7 +10,7 @@ use gpui::{
     Task, Window, div, img, prelude::*, px,
 };
 use gpui_component::button::{Button, ButtonCustomVariant, ButtonVariants};
-use gpui_component::{ActiveTheme, Sizable, h_flex, v_flex};
+use gpui_component::{ActiveTheme, Disableable, Sizable, h_flex, v_flex};
 use lotype_core::{BlockId, BlockKind, Document, Selection};
 
 use super::EditorView;
@@ -169,7 +169,7 @@ impl EditorView {
             (Kind::File, false) => "Edit file",
         };
         let edit = control("media-edit", action).on_click(edit);
-        let remove = danger_control("media-remove", "Remove", cx).on_click(remove);
+        let remove = danger_control("media-remove", "Remove", true, cx).on_click(remove);
         if empty {
             let placeholder = h_flex()
                 .gap_2()
@@ -257,11 +257,28 @@ fn control(id: &'static str, title: &'static str) -> Button {
     Button::new(id)
         .ghost()
         .small()
+        .cursor_pointer()
         .label(title)
         .debug_selector(move || id.to_owned())
 }
 
-fn danger_control(id: &'static str, title: &'static str, cx: &App) -> Button {
+fn accent_control(id: &'static str, title: &'static str, enabled: bool, cx: &App) -> Button {
+    let accent = cx.theme().blue;
+    let style = ButtonCustomVariant::new(cx)
+        .color(accent)
+        .foreground(cx.theme().background)
+        .hover(accent.opacity(0.9))
+        .active(accent.opacity(0.8));
+    Button::new(id)
+        .small()
+        .custom(style)
+        .when(enabled, |button| button.bg(accent).cursor_pointer())
+        .disabled(!enabled)
+        .label(title)
+        .debug_selector(move || id.to_owned())
+}
+
+fn danger_control(id: &'static str, title: &'static str, enabled: bool, cx: &App) -> Button {
     let danger = cx.theme().danger;
     let style = ButtonCustomVariant::new(cx)
         .color(danger.opacity(0.12))
@@ -271,7 +288,10 @@ fn danger_control(id: &'static str, title: &'static str, cx: &App) -> Button {
     Button::new(id)
         .small()
         .custom(style)
-        .bg(danger.opacity(0.12))
+        .when(enabled, |button| {
+            button.bg(danger.opacity(0.12)).cursor_pointer()
+        })
+        .disabled(!enabled)
         .label(title)
         .debug_selector(move || id.to_owned())
 }
