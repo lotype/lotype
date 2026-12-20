@@ -50,6 +50,7 @@ icons! {
     PLUS = "plus",
     GRIP = "grip-vertical",
     TRASH = "trash-2",
+    CLIPBOARD = "clipboard",
 }
 
 /// An icon drawn from one of the SVGs above, in the text's color.

@@ -4,6 +4,7 @@
 #![warn(missing_docs)]
 
 mod ai_panel;
+mod copy_button;
 mod editor;
 mod icons;
 mod marks;
@@ -12,6 +13,7 @@ pub mod test_support;
 mod text_el;
 
 pub use ai_panel::AiPanel;
+pub use copy_button::{CopyButton, CopyFeedback, copy_button};
 pub use editor::{
     AlertLook, AtomContent, BlockContent, EditorView, MediaSource, RenderedAtom, Shade,
 };
