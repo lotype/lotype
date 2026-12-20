@@ -11,10 +11,12 @@ documentation.workspace = true
 repository.workspace = true
 keywords.workspace = true
 categories.workspace = true
+exclude = ["tests/visual_refs/"]
 
 [dependencies]
 gpui.workspace = true
 gpui-component.workspace = true
+image = { workspace = true, optional = true }
 lotype-ai.workspace = true
 lotype-core.workspace = true
 lotype-storage.workspace = true
@@ -23,11 +25,15 @@ url = "2.5.9"
 
 [features]
 # Test contexts for views built on this crate.
-test-support = ["gpui/test-support", "lotype-core/test-support"]
+test-support = ["dep:image", "gpui/test-support", "lotype-core/test-support"]
 
 [[example]]
 name = "editor"
 test = true
+
+[[test]]
+name = "visual"
+harness = false
 
 [dev-dependencies]
 futures-util = { version = "0.3.34", default-features = false }
@@ -37,4 +43,5 @@ lotype-math = { path = "../math", default-features = false, features = ["gpui"] 
 lotype-ui = { path = ".", features = ["test-support"] }
 serde_json = "1.0.154"
 # Compiles Metal shaders at run time, so the example needs no full Xcode.
-gpui_platform = { workspace = true, features = ["font-kit", "runtime_shaders"] }
+gpui_platform = { workspace = true, features = ["font-kit", "runtime_shaders", "test-support"] }
+image.workspace = true

@@ -359,7 +359,7 @@ State machine (`AiState`): `user-input → thinking → writing → reviewing �
 | Convergence | N peers apply random ops and sync in random order; they must end identical and keep schema invariants | `proptest` |
 | Fixtures | External input kept when needed under `crates/<crate>/tests/fixtures/<scope>/`; legacy JSON, Mermaid and LaTeX fixtures are not yet present | `cargo test` |
 | UI headless | Typing, shortcuts, cross-block mouse selection, menus. IME is driven by calling `EntityInputHandler` directly, because `simulate_input` only sends keystrokes | `#[gpui::test]` + `VisualTestContext` |
-| Visual regression (planned) | Comparing canvas screenshots against references | Local only; no screenshot comparison suite yet |
+| Visual regression | Comparing headless GPU canvas screenshots against golden baselines (`lotype_ui::test_support::{VisualHarness, CompareConfig}` + `crates/ui/tests/visual.rs`) | Local macOS Metal (`cargo test -p lotype-ui --test visual -- --ignored`; update with `LOTYPE_UPDATE_VISUALS=1`) |
 | Collaboration E2E | In-process Axum server with two WebSocket clients | `tokio::test` |
 | Performance | What a keystroke, a command and a long paste cost in a large document (`crates/core/benches/large.rs`); keystroke-to-paint latency, opening 10k blocks, scrolling and memory are not measured yet | criterion; frame timing by hand until the reference app |
 | Manual (pending release verification) | Japanese/Chinese/Korean IME, dictation, VoiceOver, on Intel and Apple Silicon | Release checklist |

@@ -1,5 +1,8 @@
 //! A window with an editor in it, for tests of views built on this crate.
 
+pub mod compare;
+pub mod visual;
+
 use std::ops::Range;
 
 use gpui::{Context, Entity, EntityInputHandler, Focusable, TestAppContext, VisualTestContext};
@@ -7,6 +10,14 @@ use lotype_core::Editor;
 use lotype_core::test_support::{BlockNode, assert_editor};
 
 use crate::EditorView;
+
+pub use compare::{
+    CompareConfig, CompareReport, SAVE_VISUALS_ENV, UPDATE_VISUALS_ENV, assert_visual,
+    check_visual, compare_images,
+};
+pub use visual::{
+    RUN_VISUALS_ENV, VisualCase, VisualConfig, VisualHarness, VisualTheme, run_visual_suite,
+};
 
 /// An editor view in a test window, with keys, typing and IME to drive it.
 pub struct EditorTestContext<'a> {

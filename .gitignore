@@ -3,3 +3,6 @@
 
 # Local reading material (JS packages + Rust sources), never committed
 /porting
+
+# Local visual regression baselines, generated per machine with LOTYPE_UPDATE_VISUALS=1
+/crates/*/tests/visual_refs/
