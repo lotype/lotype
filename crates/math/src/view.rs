@@ -22,6 +22,7 @@ use crate::{BLOCK_TYPE, INLINE_TYPE, allows_selection_toolbar, inline_tex, slash
 
 const MAX_LAYOUT_CACHE: usize = 256;
 const INLINE_PAD_Y: f32 = 1.0;
+const DEFAULT_SLASH_ICON: &[u8] = include_bytes!("../assets/icons/sigma.svg");
 
 fn elem_id(prefix: &str, block: BlockId) -> SharedString {
     SharedString::from(format!("{prefix}-{block}"))
@@ -31,6 +32,7 @@ fn elem_id(prefix: &str, block: BlockId) -> SharedString {
 #[derive(Clone, Default)]
 pub struct MathBlocks {
     options: MathOptions,
+    slash_icon: Option<Arc<[u8]>>,
 }
 
 impl MathBlocks {
@@ -51,6 +53,12 @@ impl MathBlocks {
         self
     }
 
+    /// Overrides the SVG icon shown for the `/math` entry in the slash menu.
+    pub fn with_slash_icon(mut self, svg: impl AsRef<[u8]>) -> Self {
+        self.slash_icon = Some(Arc::from(svg.as_ref()));
+        self
+    }
+
     /// Installs the `math` block view, `inline_math` atom view, KaTeX fonts,
     /// and `/math` slash menu entry onto `editor`.
     pub fn install(self, editor: EditorView, cx: &mut App) -> EditorView {
@@ -58,6 +66,10 @@ impl MathBlocks {
         let state = cx.new(|_| MathState::new(self.options));
         let block_state = state.clone();
         let inline_state = state;
+        let editor = match self.slash_icon {
+            Some(svg) => editor.with_entry_icon(BLOCK_TYPE, svg),
+            None => editor.with_default_entry_icon(BLOCK_TYPE, DEFAULT_SLASH_ICON),
+        };
 
         editor
             .with_extra_slash_items([slash_item()])
