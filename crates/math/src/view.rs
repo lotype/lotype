@@ -5,13 +5,12 @@ use std::sync::Arc;
 
 use gpui::{
     AnyElement, App, AppContext as _, CursorStyle, Entity, FocusHandle, Focusable as _,
-    MouseButton, MouseDownEvent, Pixels, SharedString, Subscription, Task, Window, div, prelude::*,
-    px,
+    MouseButton, MouseDownEvent, Pixels, SharedString, Subscription, Window, div, prelude::*, px,
 };
 use gpui_component::scroll::ScrollableElement as _;
 use gpui_component::{ActiveTheme as _, v_flex};
 use lotype_core::{BlockId, Document, OBJECT, Pos, Selection};
-use lotype_ui::{AtomContent, BlockContent, EditorView, RenderedAtom};
+use lotype_ui::{AtomContent, BlockContent, CopyFeedback, EditorView, RenderedAtom};
 
 use crate::card::{CODE_FONT, EquationCardProps, render_equation_card};
 use crate::engine::{MathOptions, typeset_with};
@@ -92,7 +91,7 @@ pub(crate) struct MathState {
     options: MathOptions,
     cache: HashMap<(String, bool), Result<Arc<CachedLayout>, String>>,
     last_valid: HashMap<BlockId, Arc<CachedLayout>>,
-    pub(crate) copied: Option<(SharedString, Task<()>)>,
+    pub(crate) copied: CopyFeedback,
     pub(crate) inline_form: Option<InlineMathForm>,
     editor_focus: Option<FocusHandle>,
     observer: Option<Subscription>,
@@ -105,7 +104,7 @@ impl MathState {
             options,
             cache: HashMap::new(),
             last_valid: HashMap::new(),
-            copied: None,
+            copied: CopyFeedback::default(),
             inline_form: None,
             editor_focus: None,
             observer: None,

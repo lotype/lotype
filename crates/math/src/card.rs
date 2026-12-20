@@ -3,23 +3,20 @@
 //! and monospace source editor stay visually and behaviorally identical.
 
 use std::sync::Arc;
-use std::time::Duration;
 
 use gpui::{
-    AnyElement, App, ClickEvent, ClipboardItem, Entity, FontWeight, MouseButton, Pixels,
-    SharedString, Window, div, prelude::*, px,
+    AnyElement, App, ClickEvent, Entity, FontWeight, MouseButton, Pixels, SharedString, Window,
+    div, prelude::*, px,
 };
-use gpui_component::Icon;
 use gpui_component::button::{Button, ButtonCustomVariant, ButtonVariants as _};
 use gpui_component::scroll::ScrollableElement as _;
 use gpui_component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
-use lotype_ui::EditorView;
+use lotype_ui::{CopyButton, EditorView, copy_button};
 
 use crate::render::{CachedLayout, display_element};
 use crate::view::MathState;
 
 pub(crate) const CODE_FONT: &str = "Menlo";
-const COPIED_FEEDBACK: Duration = Duration::from_millis(1400);
 
 pub(crate) type ActionHandler = Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
 
@@ -215,54 +212,18 @@ fn render_copy_button(
     editor_view: Entity<EditorView>,
     cx: &gpui::Context<MathState>,
 ) -> AnyElement {
-    let is_copied = state
-        .copied
-        .as_ref()
-        .is_some_and(|(copied_key, _)| *copied_key == copy_key);
-    let tooltip = if is_copied { "Copied" } else { "Copy LaTeX" };
-    let state_entity = cx.entity();
-    let key_for_click = copy_key.clone();
-
-    Button::new(copy_key)
-        .ghost()
-        .xsmall()
-        .icon(Icon::default().data(include_bytes!("../assets/icons/clipboard.svg")))
-        .tooltip(tooltip)
-        .tooltip_show_delay(Duration::from_millis(250))
-        .accessibility_label(tooltip)
-        .when(is_copied, |button| button.label("Copied"))
-        .debug_selector(|| "math-copy".to_owned())
-        .on_click(move |_: &ClickEvent, _, cx| {
-            cx.write_to_clipboard(ClipboardItem::new_string(tex.clone()));
-            let notify_editor = editor_view.clone();
-            let active_key = key_for_click.clone();
-            state_entity.update(cx, |state, cx| {
-                let clear_key = active_key.clone();
-                let reset = cx.spawn(async move |state, cx| {
-                    cx.background_executor().timer(COPIED_FEEDBACK).await;
-                    let cleared = state.update(cx, |state, cx| {
-                        if state
-                            .copied
-                            .as_ref()
-                            .is_some_and(|(key, _)| *key == clear_key)
-                        {
-                            state.copied = None;
-                            cx.notify();
-                            true
-                        } else {
-                            false
-                        }
-                    });
-                    if matches!(cleared, Ok(true)) {
-                        notify_editor.update(cx, |_, cx| cx.notify());
-                    }
-                });
-                state.copied = Some((active_key, reset));
-                cx.notify();
-            });
-            editor_view.update(cx, |_, cx| cx.notify());
-        })
-        .into_any_element()
+    copy_button(
+        &state.copied,
+        CopyButton {
+            id: copy_key,
+            tooltip: "Copy LaTeX",
+            debug_id: "math-copy",
+            editor_view,
+        },
+        |state: &mut MathState| &mut state.copied,
+        move || tex.clone(),
+        cx,
+    )
 }
 
 fn render_done_button(
