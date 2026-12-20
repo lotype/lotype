@@ -60,7 +60,7 @@ What keeps these doors open: `core` has no GPUI or OS dependencies, and the sche
 | Yjs / y-prosemirror | Replace | `loro`: relative positions become `loro::Cursor`; awareness becomes `Presence` |
 | Tiptap extensions + BlockNote specs | Merge | `BlockSpec` / `InlineSpec` / `MarkSpec` in core, `BlockView` in ui |
 | React UI and editor view | Rewrite | `lotype-ui` (GPUI + `gpui-component`) |
-| Legacy JSON documents | Port the schema; add a migrator | One-way `JSON (Tiptap/BlockNote) → Loro` in `lotype-storage`; `callout` becomes `alert` |
+| Legacy JSON documents | Drop | No migrator; documents use Loro snapshots/updates and Markdown interchange |
 | Axum HTTP/SSE server | Repurpose | `lotype-server`: a WebSocket sync library the consumer mounts |
 | Tauri IPC and WebView config | Retire | Remove all `#[tauri::command]` handlers, the JSON IPC and the WebView workarounds |
 | Tokio LLM client logic | Port behind a trait | An `LlmProvider` implementation; keep the prompt builder and stream parser; output goes to `async_channel` |
@@ -78,7 +78,7 @@ Workspace members today:
 | `lotype-core` | Block tree, schema, commands, selection, local undo, sync updates, awareness, Markdown | `loro`, `pulldown-cmark` |
 | `lotype-ui` | GPUI editor and built-in block views | `core`, `ai`, `storage`, `gpui-pre`, `gpui-component` |
 | `lotype-server` | WebSocket sync as an embeddable Axum router; self-hosted by the consumer | `core`, `storage`, `axum`, `tokio` |
-| `lotype-storage` | The `DocStore` trait a server saves through, and one in SQLite (feature `sqlite`, on by default); debounced auto-save and the migrator for legacy Tiptap/BlockNote JSON come with the reference app | `core`, `rusqlite`, `tokio` |
+| `lotype-storage` | The `DocStore` trait a server saves through, runtime-agnostic `SaveTracker`, Tokio debounced `AutoSaver` (feature `autosave`, on by default), and a SQLite store (feature `sqlite`, on by default) | `core`, `rusqlite`, `tokio` |
 | `lotype-ai` | A chat with a model about a document: the provider trait, the tools, and the private copy the model edits until its edits are accepted | `core`, `storage` (for `DocId`), `futures-core`, `serde_json` |
 | `lotype-code` | Code blocks with language/title metadata, Tree-sitter highlighting, JS/TS Twoslash directives (`^?`, `^|`, `@errors`, `@noErrors`, `@filename`, `---cut---`), built-in & stdio LSP semantic analysis, and folded GPUI preview (`gpui` feature) | `core`, `serde_json`, optional `ui`, `gpui-pre`, `gpui-component`, `tree-sitter` |
 | `lotype-diagram` | Mermaid diagram blocks (` ```mermaid `) rendered natively via `bezel-mermaid` with GPUI `ParsedSvg` Retina rasterization, theme-reactive colors, zoom controls, live-edit card with stale preview, and 2-way fenced Copy/Paste (`gpui` feature) | `core`, `bezel-mermaid`, optional `ui`, `gpui-pre`, `gpui-component` |
@@ -226,7 +226,7 @@ Built-in `BlockSpec`s live in `lotype-core`, and their GPUI views live in `lotyp
 
 In the planned design, math and diagram blocks store their **source text** (LaTeX or Mermaid) in a `LoroText` and use `without_style()`, as the existing plain code block does. This keeps collaborative edits on the source and lets the renderer change without a migration.
 
-**Alert.** GFM alerts (`> [!NOTE]`, `TIP`, `IMPORTANT`, `WARNING`, `CAUTION`) map to `pulldown-cmark`'s `BlockQuoteKind`. An alert is a container block. The planned migrator will convert legacy `callout` blocks to `alert`.
+**Alert.** GFM alerts (`> [!NOTE]`, `TIP`, `IMPORTANT`, `WARNING`, `CAUTION`) map to `pulldown-cmark`'s `BlockQuoteKind`. An alert is a container block.
 
 **Diagrams (`lotype-diagram`): `bezel-mermaid` 0.2.29.** MIT licensed. It is a Rust port of Pele 1.6.0, follows Mermaid 12.1.0, and supports 33 diagram types.
 - `render(source, &options, &host)` returns `Drawing { svg, width, height, links }`, with static `Colors` mapped from `gpui_component::Theme` so every `--bezel-*` CSS custom property and `color-mix()` resolves for `resvg`.
@@ -356,7 +356,7 @@ State machine (`AiState`): `user-input → thinking → writing → reviewing �
 | :--- | :--- | :--- |
 | Core | Commands, split/merge, marks, undo, Markdown | `cargo test`; document builders and explicit assertions |
 | Convergence | N peers apply random ops and sync in random order; they must end identical and keep schema invariants | `proptest` |
-| Fixtures | External input kept when needed under `crates/<crate>/tests/fixtures/<scope>/`; legacy JSON, Mermaid and LaTeX fixtures are not yet present | `cargo test` |
+| Fixtures | External input kept when needed under `crates/<crate>/tests/fixtures/<scope>/`; Mermaid and LaTeX fixtures are not yet present | `cargo test` |
 | UI headless | Typing, shortcuts, cross-block mouse selection, menus. IME is driven by calling `EntityInputHandler` directly, because `simulate_input` only sends keystrokes | `#[gpui::test]` + `VisualTestContext` |
 | Visual regression | Comparing headless GPU canvas screenshots against golden baselines (`lotype_ui::test_support::{VisualHarness, CompareConfig}` + `crates/ui/tests/visual.rs`) | Local macOS Metal (`cargo test -p lotype-ui --test visual -- --ignored`; update with `LOTYPE_UPDATE_VISUALS=1`) |
 | Collaboration E2E | In-process Axum server with two WebSocket clients | `tokio::test` |
@@ -472,7 +472,7 @@ lotype/
     ├── lotype/src/lib.rs   # Umbrella crate: feature-gated re-exports of workspace crates
     ├── math/src/           # lib.rs, engine.rs (KaTeX + SVG), fonts.rs, render.rs (GPUI vector canvas), card.rs, view.rs, popover.rs
     ├── server/src/         # router.rs (the WebSocket and its clients), room.rs, auth.rs; tests/relay.rs, failures.rs
-    ├── storage/src/        # lib.rs (DocId, DocStore, merge), sqlite.rs
+    ├── storage/src/        # lib.rs (DocId, DocStore, merge), tracker.rs (SaveTracker), autosave.rs (Tokio AutoSaver), sqlite.rs
     ├── code/src/           # languages.rs, lines.rs, analyzer.rs, twoslash.rs (+ directives.rs),
     │                       # infer.rs (+ builtins.rs), lsp.rs, highlight.rs (+ cards.rs), view.rs (+ header.rs)
     └── ai/src/             # provider.rs, session.rs, store.rs, context.rs, tools.rs,
@@ -507,7 +507,7 @@ The numbered roadmap tracks the first release. The implementation through 6c is 
 | 6a | ai headless: session, tools, partial streaming, private draft, replay on accept, and conflict checks | `MockProvider` and acceptance regression tests (CI) |
 | 6b | ui: inline writing prompt, selection suggestions, whole-document chat, read-only review, and AI cursor shared through presence | `EditorTestContext` + `MockProvider`; relay E2E for AI presence |
 | 6c | performance: what editing a large document costs, measured and held to limits; a run of blocks placed without reading its siblings; the relay's imports and exports off the runtime's threads; and what a client lacks sent in parts | `cargo bench -p lotype-core` against the limits below; E2E for a large document |
-| 7 | Reference app as a universal macOS binary: with it the client that connects an editor to the relay, debounced auto-save, the migrator for legacy JSON, and a peer's selected blocks and cells drawn | Manual checklist |
+| 7 | Reference app as a universal macOS binary: with it the client that connects an editor to the relay, debounced auto-save, and a peer's selected blocks and cells drawn | Manual checklist |
 
 **Limits (milestone 6c).** In a release build, on the 2015 MacBook Pro (Core i7-5557U) these were measured on, at 5,000 paragraphs: a typed character within 1 ms (0.03 ms), and a command within 50 ms (Enter 24 ms, a paste of 20 blocks 46 ms); and 4,000 blocks of Markdown read into the middle of 16,000 within 250 ms (82 ms, where it took about a second). `crates/core/benches/large.rs` measures them. The limits are ours, set where the editor still answers at once; nothing measures a frame of the view yet, which milestone 7's checklist does by hand.
 
