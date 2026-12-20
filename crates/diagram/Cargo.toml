@@ -1,0 +1,28 @@
+[package]
+name = "lotype-diagram"
+description = "Mermaid diagram blocks for lotype documents, rendered natively via bezel-mermaid."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+homepage.workspace = true
+documentation.workspace = true
+repository.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[dependencies]
+bezel-mermaid = "0.2.29"
+lotype-core.workspace = true
+gpui = { workspace = true, optional = true }
+gpui-component = { workspace = true, optional = true }
+lotype-ui = { workspace = true, optional = true }
+
+[features]
+# Enables the GPUI diagram block view and SVG-backed live preview.
+gpui = ["dep:gpui", "dep:gpui-component", "dep:lotype-ui"]
+# Test helpers for GPUI views using lotype-diagram.
+test-support = ["gpui", "lotype-core/test-support", "lotype-ui/test-support"]
+
+[dev-dependencies]
+lotype-core = { workspace = true, features = ["test-support"] }

@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/ai", "crates/code", "crates/core", "crates/lotype", "crates/math", "crates/server", "crates/storage", "crates/ui"]
+members = ["crates/ai", "crates/code", "crates/core", "crates/diagram", "crates/lotype", "crates/math", "crates/server", "crates/storage", "crates/ui"]
 exclude = ["porting"]
 
 [workspace.package]
@@ -24,6 +24,7 @@ image = { version = "0.25.10", default-features = false, features = ["png"] }
 lotype-ai = { path = "crates/ai", version = "=0.1.0-alpha.0" }
 lotype-code = { path = "crates/code", version = "=0.1.0-alpha.0" }
 lotype-core = { path = "crates/core", version = "=0.1.0-alpha.0" }
+lotype-diagram = { path = "crates/diagram", version = "=0.1.0-alpha.0" }
 lotype-math = { path = "crates/math", version = "=0.1.0-alpha.0" }
 lotype-server = { path = "crates/server", version = "=0.1.0-alpha.0" }
 lotype-storage = { path = "crates/storage", version = "=0.1.0-alpha.0", default-features = false }
