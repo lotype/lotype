@@ -200,6 +200,52 @@ fn paste_fenced_round_trips_diagram_and_preserves_surrounding_text() {
 }
 
 #[test]
+fn paste_fenced_works_on_block_selection_and_paste_document_keeps_code_round_trip() {
+    let schema = extend_schema(Schema::builtin());
+    let mut doc = Document::new(schema.clone());
+    let ids = doc
+        .insert_markdown(None, 0, "Intro\n\n```mermaid\nflowchart LR\n  A --> B\n```")
+        .unwrap();
+    let mut editor = Editor::new(doc);
+
+    // Selecting the diagram as a whole block (as Done / Escape does) and pasting
+    // inserts the fenced diagram right after it and is undoable in one step.
+    editor
+        .set_selection(Some(Selection::Blocks(vec![ids[1]])))
+        .unwrap();
+    let second_fenced = format_fenced_mermaid("sequenceDiagram\n  X->>Y: ok");
+    assert!(editor.paste_fenced(&second_fenced).unwrap());
+    let top = editor.document().children(None).unwrap();
+    assert_eq!(top.len(), 3);
+    assert_eq!(editor.document().block_type(top[2]).unwrap(), BLOCK_TYPE);
+    assert_eq!(
+        block_source(editor.document(), top[2]).as_deref(),
+        Some("sequenceDiagram\n  X->>Y: ok")
+    );
+    assert_eq!(editor.selection(), Some(&Selection::Blocks(vec![top[2]])));
+    assert!(editor.undo().unwrap());
+    assert_eq!(editor.document().children(None).unwrap().len(), 2);
+
+    // Pasting a document ending in a Role::Code block into an empty paragraph
+    // must not leave a spurious trailing empty paragraph behind.
+    let mut empty_doc = Document::new(schema);
+    let empty_para = empty_doc.insert_block(None, 0, block::PARAGRAPH).unwrap();
+    let mut empty_ed = Editor::new(empty_doc);
+    empty_ed
+        .set_selection(Some(Selection::caret(Pos::new(empty_para, 0))))
+        .unwrap();
+    empty_ed
+        .paste_markdown("Intro\n\n```mermaid\nflowchart LR\n  A --> B\n```")
+        .unwrap();
+    let pasted_top = empty_ed.document().children(None).unwrap();
+    assert_eq!(pasted_top.len(), 2);
+    assert_eq!(
+        empty_ed.document().block_type(pasted_top[1]).unwrap(),
+        BLOCK_TYPE
+    );
+}
+
+#[test]
 fn selection_toolbar_policy_hides_toolbar_in_diagrams() {
     let schema = extend_schema(Schema::builtin());
     let mut doc = Document::new(schema);

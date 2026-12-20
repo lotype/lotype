@@ -4,16 +4,18 @@
 use std::time::Duration;
 
 use gpui::{
-    Anchor, AnyElement, ClickEvent, CursorStyle, Entity, FocusHandle, Focusable as _, FontWeight,
-    KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point,
-    ScrollEvent, Window, anchored, black, deferred, div, img, point, prelude::*, px,
+    Anchor, AnyElement, ClickEvent, CursorStyle, Entity, FocusHandle, FontWeight, KeyDownEvent,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, ScrollEvent, Window,
+    anchored, black, deferred, div, img, point, prelude::*, px,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::{ActiveTheme as _, Disableable as _, Icon, Sizable as _, h_flex, v_flex};
 use lotype_core::BlockId;
 use lotype_ui::EditorView;
 
+use crate::BLOCK_TYPE;
 use crate::card::RenderedPreview;
+use crate::engine::validate_with;
 use crate::view::{DEFAULT_ZOOM_PCT, DiagramState, MAX_ZOOM_PCT, MIN_ZOOM_PCT, elem_id};
 
 const ZOOM_STEPS: [u16; 10] = [25, 50, 75, 100, 125, 150, 200, 250, 300, 400];
@@ -116,11 +118,14 @@ impl DiagramState {
     pub(crate) fn open_fullscreen(
         &mut self,
         block: BlockId,
+        editor_view: &Entity<EditorView>,
         window: &mut Window,
         cx: &mut gpui::Context<Self>,
     ) {
+        self.ensure_observer(editor_view, window, cx);
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
+        self.fullscreen_painted = true;
         self.fullscreen = Some(FullscreenState {
             block,
             focus,
@@ -129,8 +134,101 @@ impl DiagramState {
         });
     }
 
-    pub(crate) fn close_fullscreen(&mut self) {
-        self.fullscreen = None;
+    pub(crate) fn dismiss_fullscreen(&mut self, window: &mut Window, cx: &mut gpui::App) -> bool {
+        let Some(fs) = self.fullscreen.take() else {
+            return false;
+        };
+        self.fullscreen_painted = false;
+        if fs.focus.is_focused(window) || window.focused(cx).is_none() {
+            window.focus(&self.editor_focus, cx);
+        }
+        true
+    }
+
+    fn ensure_observer(
+        &mut self,
+        editor_view: &Entity<EditorView>,
+        window: &mut Window,
+        cx: &mut gpui::Context<Self>,
+    ) {
+        if self.observer.is_some() {
+            return;
+        }
+        let sub = cx.observe_in(editor_view, window, |state, editor_view, window, cx| {
+            state.schedule_reconcile(editor_view, window, cx);
+        });
+        self.observer = Some(sub);
+    }
+
+    fn schedule_reconcile(
+        &mut self,
+        editor_view: Entity<EditorView>,
+        window: &mut Window,
+        cx: &mut gpui::Context<Self>,
+    ) {
+        if self.fullscreen.is_none() {
+            return;
+        }
+        if self.reconcile_fullscreen_doc(&editor_view, window, cx) {
+            editor_view.update(cx, |_, cx| cx.notify());
+            return;
+        }
+        if self.reconcile_scheduled {
+            return;
+        }
+        self.reconcile_scheduled = true;
+        self.fullscreen_painted = false;
+        let state = cx.entity();
+        window.on_next_frame(move |window, _cx| {
+            // Let this frame paint `render_block` (setting `fullscreen_painted = true`
+            // if the row is still in the virtualized viewport), then verify on the
+            // following tick that the fullscreen row was actually rendered.
+            window.on_next_frame(move |window, cx| {
+                let dismissed = state.update(cx, |state, cx| {
+                    state.reconcile_scheduled = false;
+                    if state.fullscreen.is_some() && !state.fullscreen_painted {
+                        state.dismiss_fullscreen(window, cx)
+                    } else {
+                        false
+                    }
+                });
+                if dismissed {
+                    editor_view.update(cx, |_, cx| cx.notify());
+                }
+            });
+        });
+    }
+
+    fn reconcile_fullscreen_doc(
+        &mut self,
+        editor_view: &Entity<EditorView>,
+        window: &mut Window,
+        cx: &mut gpui::App,
+    ) -> bool {
+        let Some(block) = self.fullscreen.as_ref().map(|fs| fs.block) else {
+            return false;
+        };
+        let valid = {
+            let view = editor_view.read(cx);
+            let doc = view.editor().document();
+            let is_diagram = doc.block_type(block).ok().as_deref() == Some(BLOCK_TYPE);
+            let not_editing = !matches!(
+                view.editor().selection(),
+                Some(lotype_core::Selection::Text { anchor, head })
+                    if anchor.block == block || head.block == block
+            );
+            is_diagram
+                && not_editing
+                && doc
+                    .plain_text(block)
+                    .ok()
+                    .map(|s| s.trim().to_owned())
+                    .is_some_and(|s| !s.is_empty() && validate_with(&s, &self.options).is_ok())
+        };
+        if !valid {
+            return self.dismiss_fullscreen(window, cx);
+        }
+        false
     }
 }
 
@@ -397,11 +495,9 @@ fn close_fullscreen(
     cx: &mut gpui::App,
 ) {
     state.update(cx, |state, cx| {
-        state.close_fullscreen();
+        state.dismiss_fullscreen(window, cx);
         cx.notify();
     });
-    let focus = editor_view.read(cx).focus_handle(cx);
-    window.focus(&focus, cx);
     editor_view.update(cx, |_, cx| cx.notify());
 }
 

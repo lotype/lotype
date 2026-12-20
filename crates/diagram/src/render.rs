@@ -56,7 +56,11 @@ fn with_root_font_attrs(svg: &str, font_family: &str, font_size: f64) -> String 
     let Some(rest) = svg.strip_prefix("<svg ") else {
         return svg.to_owned();
     };
-    let escaped_family = font_family.replace('&', "&amp;").replace('"', "&quot;");
+    let escaped_family = font_family
+        .replace('&', "&amp;")
+        .replace('"', "&quot;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;");
     format!("<svg font-family=\"{escaped_family}, sans-serif\" font-size=\"{font_size}px\" {rest}")
 }
 
@@ -160,4 +164,21 @@ fn blend_rgba(a: Rgba, b: Rgba, weight_a: f32) -> Rgba {
     let inv = 1.0 - w;
     let mix = |ca: u8, cb: u8| (f32::from(ca) * w + f32::from(cb) * inv).round() as u8;
     [mix(a[0], b[0]), mix(a[1], b[1]), mix(a[2], b[2]), 255]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::with_root_font_attrs;
+
+    #[test]
+    fn with_root_font_attrs_escapes_all_xml_attribute_metacharacters() {
+        let out = with_root_font_attrs(
+            "<svg viewBox=\"0 0 10 10\"></svg>",
+            "Font & \"Quote\" <Tag>",
+            16.0,
+        );
+        assert!(out.starts_with(
+            "<svg font-family=\"Font &amp; &quot;Quote&quot; &lt;Tag&gt;, sans-serif\" font-size=\"16px\" viewBox="
+        ));
+    }
 }

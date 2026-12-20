@@ -5,8 +5,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use gpui::{
-    AnyElement, App, AppContext as _, ClickEvent, CursorStyle, Entity, Focusable as _, FontWeight,
-    MouseButton, MouseDownEvent, RenderImage, SharedString, Window, div, prelude::*,
+    AnyElement, App, AppContext as _, ClickEvent, CursorStyle, Entity, FocusHandle, Focusable as _,
+    FontWeight, MouseButton, MouseDownEvent, RenderImage, SharedString, Subscription, Window, div,
+    prelude::*,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::scroll::ScrollableElement as _;
@@ -78,7 +79,8 @@ impl DiagramBlocks {
     /// Installs the `diagram` block view, toolbar filter, and `/diagram`
     /// (`/mermaid`) slash menu entry onto `editor`.
     pub fn install(self, editor: EditorView, cx: &mut App) -> EditorView {
-        let state = cx.new(|_| DiagramState::new(self.options, self.icons));
+        let editor_focus = editor.focus_handle(cx);
+        let state = cx.new(|_| DiagramState::new(self.options, self.icons, editor_focus));
         let editor = match self.slash_icon {
             Some(svg) => editor.with_entry_icon(BLOCK_TYPE, svg),
             None => editor.with_default_entry_icon(BLOCK_TYPE, DEFAULT_SLASH_ICON),
@@ -98,7 +100,7 @@ pub fn install(editor: EditorView, cx: &mut App) -> EditorView {
 }
 
 pub(crate) struct DiagramState {
-    options: DiagramOptions,
+    pub(crate) options: DiagramOptions,
     icons: Option<IconResolver>,
     next_id: u64,
     diagrams: HashMap<DiagramCacheKey, Result<Arc<CachedDiagram>, DiagramError>>,
@@ -107,10 +109,18 @@ pub(crate) struct DiagramState {
     pub(crate) zoom_pct: HashMap<BlockId, u16>,
     pub(crate) fullscreen: Option<FullscreenState>,
     pub(crate) copied: CopyFeedback,
+    pub(crate) editor_focus: FocusHandle,
+    pub(crate) observer: Option<Subscription>,
+    pub(crate) reconcile_scheduled: bool,
+    pub(crate) fullscreen_painted: bool,
 }
 
 impl DiagramState {
-    fn new(options: DiagramOptions, icons: Option<IconResolver>) -> Self {
+    fn new(
+        options: DiagramOptions,
+        icons: Option<IconResolver>,
+        editor_focus: FocusHandle,
+    ) -> Self {
         Self {
             options,
             icons,
@@ -121,15 +131,19 @@ impl DiagramState {
             zoom_pct: HashMap::new(),
             fullscreen: None,
             copied: CopyFeedback::default(),
+            editor_focus,
+            observer: None,
+            reconcile_scheduled: false,
+            fullscreen_painted: false,
         }
     }
 
-    fn prune_blocks(&mut self, doc: &Document) {
+    fn prune_blocks(&mut self, doc: &Document, window: &mut Window, cx: &mut gpui::App) {
         let alive = |block: &BlockId| doc.block_type(*block).ok().as_deref() == Some(BLOCK_TYPE);
         self.last_valid.retain(|block, _| alive(block));
         self.zoom_pct.retain(|block, _| alive(block));
         if self.fullscreen.as_ref().is_some_and(|fs| !alive(&fs.block)) {
-            self.fullscreen = None;
+            self.dismiss_fullscreen(window, cx);
         }
     }
 
@@ -251,21 +265,27 @@ impl DiagramState {
         let source_text = content.document.plain_text(block).unwrap_or_default();
         let trimmed = source_text.trim();
 
-        self.prune_blocks(content.document);
-        if editing && self.fullscreen.as_ref().is_some_and(|fs| fs.block == block) {
-            self.fullscreen = None;
+        self.prune_blocks(content.document, window, cx);
+        if (!editable || editing) && self.fullscreen.as_ref().is_some_and(|fs| fs.block == block) {
+            self.dismiss_fullscreen(window, cx);
         }
 
         let diagram_result = if trimmed.is_empty() {
             self.last_valid.remove(&block);
             if self.fullscreen.as_ref().is_some_and(|fs| fs.block == block) {
-                self.fullscreen = None;
+                self.dismiss_fullscreen(window, cx);
             }
             None
         } else {
             let parsed = self.diagram_cached(trimmed, window, cx);
-            if let Ok(diagram) = &parsed {
-                self.last_valid.insert(block, diagram.clone());
+            match &parsed {
+                Ok(diagram) => {
+                    self.last_valid.insert(block, diagram.clone());
+                }
+                Err(_) if self.fullscreen.as_ref().is_some_and(|fs| fs.block == block) => {
+                    self.dismiss_fullscreen(window, cx);
+                }
+                Err(_) => {}
             }
             Some(parsed)
         };
@@ -285,12 +305,13 @@ impl DiagramState {
         });
 
         if !editing {
-            let fullscreen_overlay = self
-                .fullscreen
-                .as_ref()
-                .filter(|fs| fs.block == block)
-                .map(|fs| (fs.focus.clone(), fs.pan, fs.drag_origin.is_some()))
-                .and_then(|(focus, pan, dragging)| {
+            let fullscreen_overlay = if self.fullscreen.as_ref().is_some_and(|fs| fs.block == block)
+            {
+                let info = self
+                    .fullscreen
+                    .as_ref()
+                    .map(|fs| (fs.focus.clone(), fs.pan, fs.drag_origin.is_some()));
+                let built = info.and_then(|(focus, pan, dragging)| {
                     let diagram = diagram_result.as_ref()?.as_ref().ok()?;
                     let zoom_pct = self.zoom_for(block);
                     let preview = self.raster_cached(diagram, zoom_pct, cx).ok()?;
@@ -309,6 +330,15 @@ impl DiagramState {
                         cx,
                     ))
                 });
+                if built.is_some() {
+                    self.fullscreen_painted = true;
+                } else {
+                    self.dismiss_fullscreen(window, cx);
+                }
+                built
+            } else {
+                None
+            };
 
             return self.render_preview_block(
                 block,
@@ -336,7 +366,7 @@ impl DiagramState {
             DiagramCardProps {
                 title,
                 hint: "Esc to preview",
-                empty_placeholder: "Type Mermaid syntax, e.g. flowchart LR\\n  A --> B",
+                empty_placeholder: "Type Mermaid syntax, e.g. flowchart LR; A --> B",
                 source_text,
                 copy_key: elem_id("diagram-copy", block),
                 preview: inline_preview,
@@ -389,7 +419,7 @@ impl DiagramState {
             .debug_selector(|| "diagram-fullscreen".to_owned())
             .on_click(move |_: &ClickEvent, window, cx| {
                 state_fullscreen.update(cx, |state, cx| {
-                    state.open_fullscreen(block, window, cx);
+                    state.open_fullscreen(block, &editor_fullscreen, window, cx);
                     cx.notify();
                 });
                 editor_fullscreen.update(cx, |_, cx| cx.notify());

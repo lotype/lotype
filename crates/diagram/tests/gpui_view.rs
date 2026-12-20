@@ -1,7 +1,8 @@
 #![cfg(feature = "test-support")]
 
 use gpui::{
-    ClipboardItem, Modifiers, MouseButton, ScrollDelta, ScrollEvent, TestAppContext, point, px,
+    ClipboardItem, Focusable as _, Modifiers, MouseButton, ScrollDelta, ScrollEvent,
+    TestAppContext, point, px,
 };
 use lotype_core::{Document, Editor, Pos, Schema, Selection};
 use lotype_diagram::{
@@ -332,4 +333,101 @@ fn zoom_controls_live_in_fullscreen_while_inline_bar_shows_fullscreen_and_copy(
     ed.keys("escape");
     assert!(ed.cx.debug_bounds("diagram-fullscreen-modal").is_none());
     assert!(ed.cx.debug_bounds("diagram-zoom-in").is_none());
+}
+
+#[gpui::test]
+fn done_then_copy_and_paste_duplicates_diagram_and_remote_invalid_edit_restores_focus_from_fullscreen(
+    cx: &mut TestAppContext,
+) {
+    let schema = extend_schema(Schema::builtin());
+    let mut doc = Document::new(schema.clone());
+    let ids = doc
+        .insert_markdown(None, 0, "Intro\n\n```mermaid\nflowchart LR\n  A --> B\n```")
+        .unwrap();
+    let diagram_id = ids[1];
+    let mut editor = Editor::new(doc);
+    // Start inside the diagram (edit mode), then click Done -> Selection::Blocks([diagram_id]).
+    editor
+        .set_selection(Some(Selection::caret(Pos::new(diagram_id, 0))))
+        .unwrap();
+
+    let mut ed = EditorTestContext::with_view(cx, |cx| {
+        let view = EditorView::new(editor, cx);
+        lotype_diagram::install(view, cx)
+    });
+
+    let done = ed.cx.debug_bounds("diagram-done").unwrap().center();
+    ed.cx.simulate_click(done, Modifiers::none());
+    ed.settle();
+
+    // Copy and Cmd+V while Selection::Blocks is active must insert a duplicate diagram below.
+    let copy_btn = ed.cx.debug_bounds("diagram-copy").unwrap().center();
+    ed.cx.simulate_click(copy_btn, Modifiers::none());
+    ed.settle();
+    ed.keys("cmd-v");
+    let pasted_diagram = ed.editor(|editor| {
+        let top = editor.document().children(None).unwrap();
+        assert_eq!(top.len(), 3);
+        top[2]
+    });
+
+    // Open fullscreen on the last painted diagram (`pasted_diagram`), then simulate a remote
+    // peer breaking its syntax: fullscreen must dismiss and restore focus to EditorView.
+    let fs_btn = ed.cx.debug_bounds("diagram-fullscreen").unwrap().center();
+    ed.cx.simulate_click(fs_btn, Modifiers::none());
+    ed.settle();
+    assert!(ed.cx.debug_bounds("diagram-fullscreen-modal").is_some());
+
+    ed.view.update(ed.cx, |view, cx| {
+        view.update_editor(cx, |editor| {
+            let mut peer = Document::new(schema.clone());
+            peer.import(&editor.document().export_snapshot().unwrap())
+                .unwrap();
+            let len = peer.text_len(pasted_diagram).unwrap();
+            peer.insert_text(pasted_diagram, len, " -->").unwrap();
+            let update = peer.export_updates(&editor.document().version()).unwrap();
+            editor.import(&update).unwrap();
+        });
+    });
+    ed.settle();
+
+    assert!(ed.cx.debug_bounds("diagram-fullscreen-modal").is_none());
+    let editor_focused = {
+        let focus = ed.view.read_with(ed.cx, |view, cx| view.focus_handle(cx));
+        ed.cx.update(|window, _| focus.is_focused(window))
+    };
+    assert!(
+        editor_focused,
+        "EditorView must regain focus when fullscreen dismisses on invalid syntax"
+    );
+
+    // Open fullscreen on the remaining valid diagram (`diagram_id`), then simulate a remote
+    // peer deleting that block outright (so its `render_block` never runs again): the observer
+    // must still dismiss fullscreen and restore focus to EditorView.
+    let fs_btn = ed.cx.debug_bounds("diagram-fullscreen").unwrap().center();
+    ed.cx.simulate_click(fs_btn, Modifiers::none());
+    ed.settle();
+    assert!(ed.cx.debug_bounds("diagram-fullscreen-modal").is_some());
+
+    ed.view.update(ed.cx, |view, cx| {
+        view.update_editor(cx, |editor| {
+            let mut peer = Document::new(schema);
+            peer.import(&editor.document().export_snapshot().unwrap())
+                .unwrap();
+            peer.remove_block(diagram_id).unwrap();
+            let update = peer.export_updates(&editor.document().version()).unwrap();
+            editor.import(&update).unwrap();
+        });
+    });
+    ed.settle();
+
+    assert!(ed.cx.debug_bounds("diagram-fullscreen-modal").is_none());
+    let editor_focused_after_delete = {
+        let focus = ed.view.read_with(ed.cx, |view, cx| view.focus_handle(cx));
+        ed.cx.update(|window, _| focus.is_focused(window))
+    };
+    assert!(
+        editor_focused_after_delete,
+        "EditorView must regain focus when fullscreen block is deleted remotely"
+    );
 }
