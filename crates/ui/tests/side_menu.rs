@@ -232,6 +232,25 @@ fn a_code_block_has_no_colors_in_its_menu(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn file_and_image_blocks_show_only_delete_in_the_side_menu(cx: &mut TestAppContext) {
+    for kind in [lotype_core::block::FILE, lotype_core::block::IMAGE] {
+        let media = lotype_core::test_support::block(kind, Vec::new());
+        let mut ed = EditorTestContext::new(cx, blocks![p!["one<a>"], media]);
+        let target = find(&mut ed, "media-edit").expect("media block renders");
+        ed.cx.simulate_mouse_move(target, None, Modifiers::none());
+        ed.settle();
+        let handle = find(&mut ed, "side-handle").expect("side handle shows on media hover");
+        ed.cx.simulate_click(handle, Modifiers::none());
+        ed.settle();
+        assert!(find(&mut ed, "block-menu-delete").is_some());
+        assert!(find(&mut ed, "text_color-red").is_none());
+        assert!(find(&mut ed, "text_color-default").is_none());
+        assert!(find(&mut ed, "background_color-blue").is_none());
+        assert!(find(&mut ed, "background_color-default").is_none());
+    }
+}
+
+#[gpui::test]
 fn the_side_menu_is_centred_on_the_first_line_of_any_block(cx: &mut TestAppContext) {
     let code = lotype_core::test_support::block("code_block", vec!["fn a() {}".into()]);
     let quote = lotype_core::test_support::block("quote", vec!["said".into()]);

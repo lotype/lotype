@@ -52,7 +52,7 @@ impl EditorView {
         if self.side_menu.menu != Some(block) {
             return None;
         }
-        // Code, math and diagrams have colors of their own.
+        // Code, math, diagrams and media blocks have colors of their own.
         let doc = self.editor.document();
         let spec = doc
             .block_type(block)

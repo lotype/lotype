@@ -416,7 +416,10 @@ impl Schema {
             (block::TABLE_ROW, "", &[]),
         ];
         for (name, hint, attrs) in voids {
-            let spec = BlockSpec::new(name, None).with_attrs(attrs.iter().copied());
+            let mut spec = BlockSpec::new(name, None).with_attrs(attrs.iter().copied());
+            if matches!(name, block::IMAGE | block::FILE) {
+                spec = spec.without_style();
+            }
             schema = schema.block(described(spec, hint));
         }
         schema = schema.block(BlockSpec::new(block::TABLE_CELL, Inline));
