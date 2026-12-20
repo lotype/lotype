@@ -74,13 +74,14 @@ Workspace members today:
 
 | Crate | Role | Main dependencies |
 | :--- | :--- | :--- |
-| `lotype` | Umbrella crate with feature-gated re-exports of the workspace crates | `core`, optional `ai`, `code`, `server`, `storage`, `ui` |
+| `lotype` | Umbrella crate with feature-gated re-exports of the workspace crates | `core`, optional `ai`, `code`, `diagram`, `math`, `server`, `storage`, `ui` |
 | `lotype-core` | Block tree, schema, commands, selection, local undo, sync updates, awareness, Markdown | `loro`, `pulldown-cmark` |
 | `lotype-ui` | GPUI editor and built-in block views | `core`, `ai`, `storage`, `gpui-pre`, `gpui-component` |
 | `lotype-server` | WebSocket sync as an embeddable Axum router; self-hosted by the consumer | `core`, `storage`, `axum`, `tokio` |
 | `lotype-storage` | The `DocStore` trait a server saves through, and one in SQLite (feature `sqlite`, on by default); debounced auto-save and the migrator for legacy Tiptap/BlockNote JSON come with the reference app | `core`, `rusqlite`, `tokio` |
 | `lotype-ai` | A chat with a model about a document: the provider trait, the tools, and the private copy the model edits until its edits are accepted | `core`, `storage` (for `DocId`), `futures-core`, `serde_json` |
 | `lotype-code` | Code blocks with language/title metadata, Tree-sitter highlighting, JS/TS Twoslash directives (`^?`, `^|`, `@errors`, `@noErrors`, `@filename`, `---cut---`), built-in & stdio LSP semantic analysis, and folded GPUI preview (`gpui` feature) | `core`, `serde_json`, optional `ui`, `gpui-pre`, `gpui-component`, `tree-sitter` |
+| `lotype-diagram` | Mermaid diagram blocks (` ```mermaid `) rendered natively via `bezel-mermaid` with GPUI `ParsedSvg` Retina rasterization, theme-reactive colors, zoom controls, live-edit card with stale preview, and 2-way fenced Copy/Paste (`gpui` feature) | `core`, `bezel-mermaid`, optional `ui`, `gpui-pre`, `gpui-component` |
 | `lotype-math` | Block (`$$...$$` / ` ```math `) and inline (`$...$`) LaTeX equations with KaTeX typesetting (`katex-rs` + `katex-native`), custom macros, SVG export, and native GPUI vector views with baseline alignment & live preview (`gpui` feature) | `core`, `katex-native`, optional `ui`, `gpui-pre`, `gpui-component` |
 
 Planned and not yet workspace members:
@@ -88,7 +89,6 @@ Planned and not yet workspace members:
 | Crate | Role | Milestone |
 | :--- | :--- | :--- |
 | `app` (binary) | Reference application that wires Tokio and GPUI together | 7 |
-| `lotype-diagram` | Mermaid diagram blocks | Unassigned |
 
 All dependencies point towards `core`. `core` never depends on GPUI, Tokio or any OS API.
 
@@ -222,17 +222,16 @@ Built-in `BlockSpec`s live in `lotype-core`, and their GPUI views live in `lotyp
 | `lotype-ui` | Blocks: Paragraph, Heading, Quote, Alert, Bullet/Numbered/Check/Toggle list, Code (plain), Table, Image, File, Divider, PageBreak<br/>Styles: bold, italic, underline, strike, code, text color, background color<br/>Inline: text, link | `text_el` |
 | `lotype-code` | Header (`language`, `title`, `Twoslash`, `Copy`), Tree-sitter syntax highlighting, line highlights/diffs, Twoslash (`^?`, `@error`, `@hover`, `CodeAnalyzer`) | `gpui-component` `highlighter` + `text_el` decorations |
 | `lotype-math` | Block equations (preview + live-edit mode, `\tag`, Copy LaTeX, error banner) and baseline-aligned inline equations (click-to-edit popover, `$...$` & `$$ ` input rules, Markdown round-trip) | `katex-rs` + `katex-native` → native GPUI vector canvas |
-| `lotype-diagram` (planned) | Mermaid diagrams | `bezel-mermaid` |
+| `lotype-diagram` | Mermaid diagrams (` ```mermaid ` round-trip, preview + live-edit card, zoom controls, single-button fenced Copy & 2-way Paste, stale preview + line/column/snippet error banner) | `bezel-mermaid` → GPUI `SvgRenderer::parse_svg` + `render_parsed` |
 
 In the planned design, math and diagram blocks store their **source text** (LaTeX or Mermaid) in a `LoroText` and use `without_style()`, as the existing plain code block does. This keeps collaborative edits on the source and lets the renderer change without a migration.
 
 **Alert.** GFM alerts (`> [!NOTE]`, `TIP`, `IMPORTANT`, `WARNING`, `CAUTION`) map to `pulldown-cmark`'s `BlockQuoteKind`. An alert is a container block. The planned migrator will convert legacy `callout` blocks to `alert`.
 
-**Proposed diagrams: `bezel-mermaid` 0.2.29.** MIT licensed. It is a Rust port of Pele 1.6.0, follows Mermaid 12.1.0, and supports 33 diagram types.
-- `render(source, &options, &host)` returns `Drawing { svg, width, height, links }`.
-- The planned `Host::width` implementation uses GPUI's text system, so labels are measured with the editor's font.
-- The planned view displays the SVG via `gpui::Image::from_bytes(ImageFormat::Svg, ..)`, rasterized by `resvg` at 2×.
-- The fonts loaded into `resvg` must match the fonts `Host` measures with, or labels may be clipped. Because the output is raster, zooming requires re-rendering.
+**Diagrams (`lotype-diagram`): `bezel-mermaid` 0.2.29.** MIT licensed. It is a Rust port of Pele 1.6.0, follows Mermaid 12.1.0, and supports 33 diagram types.
+- `render(source, &options, &host)` returns `Drawing { svg, width, height, links }`, with static `Colors` mapped from `gpui_component::Theme` so every `--bezel-*` CSS custom property and `color-mix()` resolves for `resvg`.
+- `GpuiHost::width` measures labels with GPUI's `TextSystem` using concrete font families (`Helvetica Neue` / `Menlo`) that `usvg::fontdb` resolves identically, preventing label clipping.
+- The GPUI view caches `ParsedSvg` via `App::svg_renderer().parse_svg` and rasterizes via `render_parsed` at the active zoom scale (capped to GPUI's texture limits), so zooming stays sharp without re-running Mermaid layout or re-parsing SVG.
 - `flowmaid` was rejected because it is GPL-3.0.
 
 **Proposed math: `katex-rs` 0.3.0 + `katex-native` 0.1.1.**
@@ -487,7 +486,7 @@ Current workspace membership in `Cargo.toml`:
 ```toml
 [workspace]
 resolver = "3"
-members = ["crates/ai", "crates/code", "crates/core", "crates/lotype", "crates/math", "crates/server", "crates/storage", "crates/ui"]
+members = ["crates/ai", "crates/code", "crates/core", "crates/diagram", "crates/lotype", "crates/math", "crates/server", "crates/storage", "crates/ui"]
 exclude = ["porting"]
 ```
 
