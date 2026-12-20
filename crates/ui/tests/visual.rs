@@ -82,6 +82,26 @@ function summarize(m: Metric) {
 ```
 "#;
 
+const DIAGRAMS: &str = r#"## Mermaid Diagrams
+
+```mermaid
+flowchart LR
+  Core["lotype-core (Loro)"] --> UI["lotype-ui (GPUI)"]
+  Core --> Diagram["lotype-diagram"]
+  Diagram --> UI
+```
+
+```mermaid
+sequenceDiagram
+  participant User
+  participant Editor
+  participant Mermaid
+  User->>Editor: Paste fenced block
+  Editor->>Mermaid: Parse & render SVG
+  Mermaid-->>Editor: Cached Retina bitmap
+```
+"#;
+
 fn golden_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/visual_refs")
 }
@@ -111,9 +131,9 @@ fn assert_non_blank(image: &image::RgbaImage) {
     );
 }
 
-fn editor_from_markdown(markdown: &str, with_math_schema: bool) -> Editor {
-    let schema = if with_math_schema {
-        lotype_math::extend_schema(Schema::builtin())
+fn editor_from_markdown(markdown: &str, with_extensions: bool) -> Editor {
+    let schema = if with_extensions {
+        lotype_diagram::extend_schema(lotype_math::extend_schema(Schema::builtin()))
     } else {
         Schema::builtin()
     };
@@ -216,6 +236,34 @@ fn code_and_math_dark() {
     );
 }
 
+fn diagrams_light() {
+    let editor = editor_from_markdown(DIAGRAMS, true);
+    run_scene(
+        "diagrams_light",
+        VisualConfig::default()
+            .with_size(720.0, 680.0)
+            .with_theme(VisualTheme::Light),
+        |cx| {
+            let view = EditorView::new(editor, cx);
+            lotype_diagram::install(view, cx)
+        },
+    );
+}
+
+fn diagrams_dark() {
+    let editor = editor_from_markdown(DIAGRAMS, true);
+    run_scene(
+        "diagrams_dark",
+        VisualConfig::default()
+            .with_size(720.0, 680.0)
+            .with_theme(VisualTheme::Dark),
+        |cx| {
+            let view = EditorView::new(editor, cx);
+            lotype_diagram::install(view, cx)
+        },
+    );
+}
+
 fn main() {
     run_visual_suite(&[
         VisualCase {
@@ -237,6 +285,14 @@ fn main() {
         VisualCase {
             name: "code_and_math_dark",
             run: code_and_math_dark,
+        },
+        VisualCase {
+            name: "diagrams_light",
+            run: diagrams_light,
+        },
+        VisualCase {
+            name: "diagrams_dark",
+            run: diagrams_dark,
         },
     ]);
 }

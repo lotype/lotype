@@ -110,6 +110,17 @@ $$
 
 Click a block equation to edit its LaTeX source with live KaTeX preview, then press Escape or click outside to fold back. Type `$$ ` at the start of a line or pick Equation (`/math`) in the slash menu to add a new one.
 
+### Diagrams (Mermaid)
+
+```mermaid
+flowchart LR
+  Core["lotype-core (Loro)"] --> UI["lotype-ui (GPUI)"]
+  Core --> Diagram["lotype-diagram"]
+  Diagram --> UI
+```
+
+Click a diagram to edit its Mermaid source with live preview, copy its fenced ```` ```mermaid ```` block back and forth, or type ```` ```mermaid ```` and a space to start a new one.
+
 ### Table
 
 | key | what it does |
@@ -292,7 +303,7 @@ fn main() {
             ("demo:logo".to_owned(), crate_dir.join("assets/logo.png")),
             ("demo:manifest".to_owned(), crate_dir.join("Cargo.toml")),
         ])));
-        let schema = lotype_math::extend_schema(Schema::builtin())
+        let schema = lotype_diagram::extend_schema(lotype_math::extend_schema(Schema::builtin()))
             .inline(InlineSpec::new("mention", mention));
         let mut doc = Document::new(schema);
         doc.insert_markdown(None, 0, TEXT)
@@ -349,6 +360,7 @@ fn main() {
                         None => Some(MediaSource::Url(reference.to_owned())),
                     });
                 let view = lotype_code::install(view, cx);
+                let view = lotype_diagram::install(view, cx);
                 lotype_math::install(view, cx)
             });
             window.focus(&editor.focus_handle(cx), cx);
