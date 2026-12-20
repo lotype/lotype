@@ -19,8 +19,9 @@
 //!   (`lotype-math`). Combining `math` with `ui` also enables the GPUI vector
 //!   equation views and inline equation popover.
 //! - `server`: Axum WebSocket collaboration relay (`lotype-server`).
-//! - `storage`: `DocId`, `DocStore`, and guarded snapshot/update merge
-//!   (`lotype-storage`).
+//! - `storage`: `DocId`, `DocStore`, guarded snapshot/update merge, and
+//!   runtime-agnostic `SaveTracker` (`lotype-storage`).
+//! - `autosave`: Tokio-driven debounced `AutoSaver` worker (implies `storage`).
 //! - `sqlite`: bundled SQLite `DocStore` implementation (implies `storage`).
 //! - `ui`: GPUI editor and built-in block views (`lotype-ui`; macOS, Rust
 //!   1.98+).

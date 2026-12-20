@@ -38,6 +38,8 @@ diagram = ["dep:lotype-diagram"]
 math = ["dep:lotype-math"]
 # Axum WebSocket collaboration relay.
 server = ["dep:lotype-server"]
+# Tokio-driven debounced auto-save worker for `DocStore`.
+autosave = ["storage", "lotype-storage/autosave"]
 # Bundled SQLite `DocStore` implementation.
 sqlite = ["storage", "lotype-storage/sqlite"]
 # `DocId`, `DocStore`, and guarded snapshot/update merge.
