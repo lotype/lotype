@@ -79,6 +79,26 @@ impl DocStore for SqliteStore {
         })
         .await
     }
+
+    async fn append_updates(&self, doc: &DocId, updates: &[Vec<u8>]) -> Result<(), StoreError> {
+        if updates.is_empty() {
+            return Ok(());
+        }
+        let (doc, updates) = (doc.as_str().to_owned(), updates.to_vec());
+        self.run(move |db| {
+            let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            {
+                let mut stmt =
+                    tx.prepare("INSERT INTO lotype_updates (doc, bytes) VALUES (?1, ?2)")?;
+                for update in &updates {
+                    stmt.execute(params![&doc, update])?;
+                }
+            }
+            tx.commit()?;
+            Ok(())
+        })
+        .await
+    }
 }
 
 #[cfg(test)]

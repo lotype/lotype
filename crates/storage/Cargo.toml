@@ -14,17 +14,23 @@ categories.workspace = true
 [dependencies]
 lotype-core.workspace = true
 rusqlite = { version = "0.43.0", features = ["bundled"], optional = true }
-tokio = { workspace = true, features = ["rt", "sync"], optional = true }
+tokio = { workspace = true, features = ["rt", "sync", "time"], optional = true }
 
 [features]
-default = ["sqlite"]
+default = ["sqlite", "autosave"]
 # `SqliteStore`, with SQLite built in.
 sqlite = ["dep:rusqlite", "dep:tokio"]
+# Tokio-driven debounced `AutoSaver` worker for any `DocStore`.
+autosave = ["dep:tokio"]
 
 [[test]]
 name = "sqlite"
 required-features = ["sqlite"]
 
+[[test]]
+name = "autosave"
+required-features = ["autosave", "sqlite"]
+
 [dev-dependencies]
-tokio = { workspace = true, features = ["macros", "rt", "time"] }
+tokio = { workspace = true, features = ["macros", "rt", "test-util", "time"] }
 lotype-core = { workspace = true, features = ["test-support"] }

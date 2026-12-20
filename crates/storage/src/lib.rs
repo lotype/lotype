@@ -1,18 +1,27 @@
-//! Where lotype documents are kept: the store a server saves to, and one in SQLite.
+//! Where lotype documents are kept: the store a server saves to, debounced
+//! auto-save tracking, and a SQLite store.
 
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
+#[cfg(feature = "autosave")]
+mod autosave;
 #[cfg(feature = "sqlite")]
 mod sqlite;
+mod tracker;
 
 use std::future::Future;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use lotype_core::{Document, Schema};
 
+#[cfg(feature = "autosave")]
+pub use autosave::AutoSaver;
 #[cfg(feature = "sqlite")]
 pub use sqlite::SqliteStore;
+pub use tracker::{
+    AutoSaveConfig, DEFAULT_DEBOUNCE, DEFAULT_MAX_WAIT, SaveBatch, SaveStatus, SaveTracker,
+};
 
 /// What a store could not do.
 pub type StoreError = Box<dyn std::error::Error + Send + Sync>;
@@ -50,6 +59,24 @@ pub trait DocStore: Send + Sync + 'static {
         doc: &DocId,
         update: &[u8],
     ) -> impl Future<Output = Result<(), StoreError>> + Send;
+
+    /// Keeps a batch of updates with what is stored of the document.
+    ///
+    /// Defaults to calling [`Self::append_update`] for each item in order;
+    /// stores such as `SqliteStore` can override this to commit the batch
+    /// in a single transaction.
+    fn append_updates(
+        &self,
+        doc: &DocId,
+        updates: &[Vec<u8>],
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        async move {
+            for update in updates {
+                self.append_update(doc, update).await?;
+            }
+            Ok(())
+        }
+    }
 }
 
 /// Loro checks what it imports, but bytes can be made that it panics on,
