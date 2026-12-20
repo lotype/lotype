@@ -1,17 +1,19 @@
 //! Tokio-driven debounced auto-save worker for any [`DocStore`].
 
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use lotype_core::{Document, Schema, Version};
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
 
-use crate::tracker::{AutoSaveConfig, SaveStatus, export_delta};
+use crate::tracker::{
+    AutoSaveConfig, SaveStatus, checked_debounce_deadline, export_delta, retry_delay,
+};
 use crate::{DocId, DocStore, StoreError, restore_with_schema};
 
 enum Command {
-    Append(Vec<Vec<u8>>),
+    Append { seq: u64, updates: Vec<Vec<u8>> },
     Flush(oneshot::Sender<Result<(), StoreError>>),
     Shutdown(oneshot::Sender<Result<(), StoreError>>),
 }
@@ -20,6 +22,110 @@ struct ExportCursor {
     version: Version,
     waiting: Option<Vec<u8>>,
     has_exported_once: bool,
+}
+
+struct StatusInner {
+    queued_seq: u64,
+    saved_seq: u64,
+    in_flight: bool,
+    last_error: Option<String>,
+}
+
+impl StatusInner {
+    fn status(&self) -> SaveStatus {
+        if self.in_flight {
+            SaveStatus::Saving
+        } else if let Some(err) = &self.last_error {
+            SaveStatus::Failed(err.clone())
+        } else if self.queued_seq > self.saved_seq {
+            SaveStatus::Dirty
+        } else {
+            SaveStatus::Saved
+        }
+    }
+}
+
+struct StatusCell {
+    inner: Mutex<StatusInner>,
+    tx: watch::Sender<SaveStatus>,
+}
+
+impl StatusCell {
+    fn new() -> (Arc<Self>, watch::Receiver<SaveStatus>) {
+        let (tx, rx) = watch::channel(SaveStatus::Saved);
+        let cell = Arc::new(Self {
+            inner: Mutex::new(StatusInner {
+                queued_seq: 0,
+                saved_seq: 0,
+                in_flight: false,
+                last_error: None,
+            }),
+            tx,
+        });
+        (cell, rx)
+    }
+
+    fn publish(&self, next: SaveStatus) {
+        self.tx.send_if_modified(|current| {
+            if *current != next {
+                *current = next;
+                true
+            } else {
+                false
+            }
+        });
+    }
+
+    fn enqueue(
+        &self,
+        cmd_tx: &mpsc::UnboundedSender<Command>,
+        updates: Vec<Vec<u8>>,
+    ) -> Result<(), StoreError> {
+        let mut inner = self
+            .inner
+            .lock()
+            .map_err(|_| -> StoreError { "auto-save status lock poisoned".into() })?;
+        let next_seq = inner.queued_seq + 1;
+        cmd_tx
+            .send(Command::Append {
+                seq: next_seq,
+                updates,
+            })
+            .map_err(|_| -> StoreError { "auto-save worker stopped".into() })?;
+        inner.queued_seq = next_seq;
+        inner.last_error = None;
+        let next_status = inner.status();
+        self.publish(next_status);
+        Ok(())
+    }
+
+    fn mark_saving(&self) {
+        if let Ok(mut inner) = self.inner.lock() {
+            inner.in_flight = true;
+            inner.last_error = None;
+            let next_status = inner.status();
+            self.publish(next_status);
+        }
+    }
+
+    fn mark_saved(&self, persisted_seq: u64) {
+        if let Ok(mut inner) = self.inner.lock() {
+            inner.in_flight = false;
+            inner.saved_seq = inner.saved_seq.max(persisted_seq);
+            inner.last_error = None;
+            let next_status = inner.status();
+            self.publish(next_status);
+        }
+    }
+
+    fn mark_failed(&self, message: String) {
+        if let Ok(mut inner) = self.inner.lock() {
+            inner.in_flight = false;
+            inner.last_error = Some(message);
+            let next_status = inner.status();
+            self.publish(next_status);
+        }
+    }
 }
 
 /// Asynchronous debounced auto-saver that coalesces incremental [`Document`]
@@ -33,6 +139,7 @@ pub struct AutoSaver {
     doc_id: DocId,
     cursor: Mutex<ExportCursor>,
     tx: Option<mpsc::UnboundedSender<Command>>,
+    status_cell: Arc<StatusCell>,
     status: watch::Receiver<SaveStatus>,
     worker: Mutex<Option<JoinHandle<()>>>,
 }
@@ -106,13 +213,15 @@ impl AutoSaver {
         config: AutoSaveConfig,
     ) -> Self {
         let (tx, rx) = mpsc::unbounded_channel();
-        let (status_tx, status) = watch::channel(SaveStatus::Saved);
+        let (status_cell, status) = StatusCell::new();
         let worker_doc_id = doc_id.clone();
-        let handle = tokio::spawn(worker_loop(store, worker_doc_id, config, rx, status_tx));
+        let worker_status = Arc::clone(&status_cell);
+        let handle = tokio::spawn(worker_loop(store, worker_doc_id, config, rx, worker_status));
         Self {
             doc_id,
             cursor: Mutex::new(cursor),
             tx: Some(tx),
+            status_cell,
             status,
             worker: Mutex::new(Some(handle)),
         }
@@ -123,7 +232,8 @@ impl AutoSaver {
         &self.doc_id
     }
 
-    /// The latest [`SaveStatus`] reported by the background worker.
+    /// The latest [`SaveStatus`], updated synchronously when [`Self::record`]
+    /// queues new edits and asynchronously as background saves progress.
     pub fn status(&self) -> SaveStatus {
         self.status.borrow().clone()
     }
@@ -136,8 +246,9 @@ impl AutoSaver {
     /// Exports any changes in `doc` since the previous call and schedules them
     /// for debounced persistence.
     ///
-    /// Returns `Ok(true)` if new changes were queued, or `Ok(false)` if `doc`
-    /// has not changed (so cursor/selection updates do not reset the timer).
+    /// Returns `Ok(true)` if new changes were queued (immediately transitioning
+    /// [`Self::status`] to [`SaveStatus::Dirty`] unless a write is already in
+    /// flight), or `Ok(false)` if `doc` has not changed.
     pub fn record(&self, doc: &Document) -> Result<bool, StoreError> {
         let mut cursor = self
             .cursor
@@ -157,8 +268,7 @@ impl AutoSaver {
             .tx
             .as_ref()
             .ok_or_else(|| -> StoreError { "auto-save worker shut down".into() })?;
-        tx.send(Command::Append(updates))
-            .map_err(|_| -> StoreError { "auto-save worker stopped".into() })?;
+        self.status_cell.enqueue(tx, updates)?;
         cursor.version = version;
         cursor.waiting = waiting;
         cursor.has_exported_once = true;
@@ -211,8 +321,11 @@ impl AutoSaver {
 
 struct WorkerState {
     pending: Vec<Vec<u8>>,
+    pending_seq: u64,
     dirty_since: Option<Instant>,
     last_change: Option<Instant>,
+    retry_until: Option<Instant>,
+    consecutive_failures: u32,
     flush_waiters: Vec<oneshot::Sender<Result<(), StoreError>>>,
     closed: bool,
 }
@@ -221,26 +334,29 @@ impl WorkerState {
     fn new() -> Self {
         Self {
             pending: Vec::new(),
+            pending_seq: 0,
             dirty_since: None,
             last_change: None,
+            retry_until: None,
+            consecutive_failures: 0,
             flush_waiters: Vec::new(),
             closed: false,
         }
     }
 
-    fn apply_command(&mut self, cmd: Command, status_tx: &watch::Sender<SaveStatus>) {
+    fn enqueue_command(&mut self, cmd: Command) {
         match cmd {
-            Command::Append(updates) => {
+            Command::Append { seq, updates } => {
                 if updates.is_empty() {
                     return;
                 }
                 let now = Instant::now();
                 self.pending.extend(updates);
+                self.pending_seq = self.pending_seq.max(seq);
+                self.retry_until = None;
+                self.consecutive_failures = 0;
                 self.dirty_since.get_or_insert(now);
                 self.last_change = Some(now);
-                if *status_tx.borrow() != SaveStatus::Dirty {
-                    let _ = status_tx.send(SaveStatus::Dirty);
-                }
             }
             Command::Flush(reply) => {
                 self.flush_waiters.push(reply);
@@ -252,14 +368,10 @@ impl WorkerState {
         }
     }
 
-    fn drain_ready(
-        &mut self,
-        rx: &mut mpsc::UnboundedReceiver<Command>,
-        status_tx: &watch::Sender<SaveStatus>,
-    ) {
+    fn drain_ready(&mut self, rx: &mut mpsc::UnboundedReceiver<Command>) {
         loop {
             match rx.try_recv() {
-                Ok(cmd) => self.apply_command(cmd, status_tx),
+                Ok(cmd) => self.enqueue_command(cmd),
                 Err(mpsc::error::TryRecvError::Empty) => break,
                 Err(mpsc::error::TryRecvError::Disconnected) => {
                     self.closed = true;
@@ -273,12 +385,11 @@ impl WorkerState {
         if self.pending.is_empty() {
             return None;
         }
+        if self.consecutive_failures > 0 {
+            return self.retry_until;
+        }
         let (first, last) = (self.dirty_since?, self.last_change?);
-        let debounced = last + config.debounce;
-        Some(match config.max_wait {
-            Some(max_wait) => debounced.min(first + max_wait),
-            None => debounced,
-        })
+        checked_debounce_deadline(config, first, last, Instant::checked_add)
     }
 }
 
@@ -287,13 +398,13 @@ async fn worker_loop<S: DocStore>(
     doc_id: DocId,
     config: AutoSaveConfig,
     mut rx: mpsc::UnboundedReceiver<Command>,
-    status_tx: watch::Sender<SaveStatus>,
+    status_cell: Arc<StatusCell>,
 ) {
     let mut state = WorkerState::new();
 
     loop {
         if !state.flush_waiters.is_empty() {
-            persist_pending(&store, &doc_id, &mut rx, &mut state, &status_tx).await;
+            persist_pending(&store, &doc_id, config, &mut rx, &mut state, &status_cell).await;
             if state.closed && state.flush_waiters.is_empty() {
                 break;
             }
@@ -302,22 +413,23 @@ async fn worker_loop<S: DocStore>(
 
         if state.closed {
             if !state.pending.is_empty() {
-                persist_pending(&store, &doc_id, &mut rx, &mut state, &status_tx).await;
+                persist_pending(&store, &doc_id, config, &mut rx, &mut state, &status_cell).await;
             }
             break;
         }
 
         if let Some(deadline) = state.next_deadline(config) {
             match tokio::time::timeout_at(deadline, rx.recv()).await {
-                Ok(Some(cmd)) => state.apply_command(cmd, &status_tx),
+                Ok(Some(cmd)) => state.enqueue_command(cmd),
                 Ok(None) => state.closed = true,
                 Err(_) => {
-                    persist_pending(&store, &doc_id, &mut rx, &mut state, &status_tx).await;
+                    persist_pending(&store, &doc_id, config, &mut rx, &mut state, &status_cell)
+                        .await;
                 }
             }
         } else {
             match rx.recv().await {
-                Some(cmd) => state.apply_command(cmd, &status_tx),
+                Some(cmd) => state.enqueue_command(cmd),
                 None => break,
             }
         }
@@ -327,16 +439,14 @@ async fn worker_loop<S: DocStore>(
 async fn persist_pending<S: DocStore>(
     store: &S,
     doc_id: &DocId,
+    config: AutoSaveConfig,
     rx: &mut mpsc::UnboundedReceiver<Command>,
     state: &mut WorkerState,
-    status_tx: &watch::Sender<SaveStatus>,
+    status_cell: &StatusCell,
 ) {
-    state.drain_ready(rx, status_tx);
+    state.drain_ready(rx);
     let waiters = std::mem::take(&mut state.flush_waiters);
     if state.pending.is_empty() {
-        if *status_tx.borrow() != SaveStatus::Saved {
-            let _ = status_tx.send(SaveStatus::Saved);
-        }
         for waiter in waiters {
             let _ = waiter.send(Ok(()));
         }
@@ -344,19 +454,17 @@ async fn persist_pending<S: DocStore>(
     }
 
     let batch = std::mem::take(&mut state.pending);
+    let batch_seq = state.pending_seq;
     state.dirty_since = None;
     state.last_change = None;
-    let _ = status_tx.send(SaveStatus::Saving);
+    state.retry_until = None;
+    status_cell.mark_saving();
 
     match store.append_updates(doc_id, &batch).await {
         Ok(()) => {
-            state.drain_ready(rx, status_tx);
-            let next_status = if state.pending.is_empty() {
-                SaveStatus::Saved
-            } else {
-                SaveStatus::Dirty
-            };
-            let _ = status_tx.send(next_status);
+            state.consecutive_failures = 0;
+            state.drain_ready(rx);
+            status_cell.mark_saved(batch_seq);
             for waiter in waiters {
                 let _ = waiter.send(Ok(()));
             }
@@ -364,15 +472,19 @@ async fn persist_pending<S: DocStore>(
         Err(err) => {
             // Preserve causal order by restoring the failed batch ahead of any
             // updates queued while the write was in flight.
-            state.drain_ready(rx, status_tx);
+            let prev_failures = state.consecutive_failures;
+            state.drain_ready(rx);
             let mut restored = batch;
             restored.append(&mut state.pending);
             state.pending = restored;
+            state.consecutive_failures = prev_failures.saturating_add(1);
+            state.dirty_since = None;
+            state.last_change = None;
             let now = Instant::now();
-            state.dirty_since = Some(now);
-            state.last_change = Some(now);
+            state.retry_until =
+                retry_delay(config, state.consecutive_failures).and_then(|d| now.checked_add(d));
             let message = err.to_string();
-            let _ = status_tx.send(SaveStatus::Failed(message.clone()));
+            status_cell.mark_failed(message.clone());
             let mut first = Some(err);
             for waiter in waiters {
                 let err = first

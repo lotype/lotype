@@ -12,6 +12,17 @@ pub const DEFAULT_DEBOUNCE: Duration = Duration::from_millis(500);
 /// Default maximum wait from the first unsaved change before forcing a save.
 pub const DEFAULT_MAX_WAIT: Duration = Duration::from_secs(5);
 
+/// Minimum delay before automatically retrying a failed store write, preventing
+/// tight retry loops when `debounce` is zero.
+pub(crate) const MIN_RETRY_DELAY: Duration = Duration::from_millis(100);
+
+/// Upper bound on automatic retry backoff (unless `config.debounce` is larger).
+pub(crate) const MAX_RETRY_DELAY: Duration = Duration::from_secs(30);
+
+/// Maximum consecutive automatic retries while idle before pausing background
+/// retries until the next document edit or explicit flush.
+pub(crate) const MAX_AUTO_RETRIES: u32 = 5;
+
 /// Timing policy for debounced auto-save.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AutoSaveConfig {
@@ -106,31 +117,34 @@ pub struct SaveTracker {
     config: AutoSaveConfig,
     saved_version: Version,
     saved_waiting: Option<Vec<u8>>,
+    observed_version: Version,
+    observed_waiting: Option<Vec<u8>>,
     has_saved_once: bool,
-    in_flight: Option<InFlight>,
+    in_flight: bool,
     dirty_since: Option<Instant>,
     last_change: Option<Instant>,
+    retry_until: Option<Instant>,
+    consecutive_failures: u32,
     last_error: Option<String>,
-}
-
-#[derive(Debug, Clone)]
-struct InFlight {
-    version: Version,
-    waiting: Option<Vec<u8>>,
 }
 
 impl SaveTracker {
     /// Creates a tracker assuming `saved_version` is already persisted.
     pub fn new(saved_version: Version, config: AutoSaveConfig) -> Self {
         let has_saved_once = saved_version != Version::default();
+        let observed_version = saved_version.clone();
         Self {
             config,
             saved_version,
             saved_waiting: None,
+            observed_version,
+            observed_waiting: None,
             has_saved_once,
-            in_flight: None,
+            in_flight: false,
             dirty_since: None,
             last_change: None,
+            retry_until: None,
+            consecutive_failures: 0,
             last_error: None,
         }
     }
@@ -140,14 +154,20 @@ impl SaveTracker {
         let saved_version = doc.version();
         let saved_waiting = doc.export_waiting()?;
         let has_saved_once = saved_version != Version::default() || saved_waiting.is_some();
+        let observed_version = saved_version.clone();
+        let observed_waiting = saved_waiting.clone();
         Ok(Self {
             config,
             saved_version,
             saved_waiting,
+            observed_version,
+            observed_waiting,
             has_saved_once,
-            in_flight: None,
+            in_flight: false,
             dirty_since: None,
             last_change: None,
+            retry_until: None,
+            consecutive_failures: 0,
             last_error: None,
         })
     }
@@ -169,11 +189,14 @@ impl SaveTracker {
 
     /// Returns the current [`SaveStatus`].
     pub fn status(&self) -> SaveStatus {
-        if self.in_flight.is_some() {
+        if self.in_flight {
             SaveStatus::Saving
         } else if let Some(error) = &self.last_error {
             SaveStatus::Failed(error.clone())
-        } else if self.dirty_since.is_some() {
+        } else if self.dirty_since.is_some()
+            || self.observed_version != self.saved_version
+            || self.observed_waiting != self.saved_waiting
+        {
             SaveStatus::Dirty
         } else {
             SaveStatus::Saved
@@ -186,19 +209,26 @@ impl SaveTracker {
     }
 
     /// Inspects `doc` after a potential edit and arms or resets the debounce
-    /// window when `doc` has changes beyond the saved or in-flight state.
+    /// window only when `doc` has new changes since the previous observation.
     ///
     /// Returns `true` when new unsaved changes were observed; returns `false`
     /// for no-op notifications (such as cursor or selection changes).
     pub fn mark_dirty(&mut self, doc: &Document, now: Instant) -> Result<bool, StoreError> {
         let version = doc.version();
         let waiting = doc.export_waiting()?;
-        let baseline = self
-            .in_flight
-            .as_ref()
-            .map(|pending| (&pending.version, &pending.waiting))
-            .unwrap_or((&self.saved_version, &self.saved_waiting));
-        if &version == baseline.0 && &waiting == baseline.1 {
+        if version == self.observed_version && waiting == self.observed_waiting {
+            return Ok(false);
+        }
+        self.observed_version = version;
+        self.observed_waiting = waiting;
+        self.retry_until = None;
+        self.consecutive_failures = 0;
+        self.last_error = None;
+        if self.observed_version == self.saved_version
+            && self.observed_waiting == self.saved_waiting
+        {
+            self.dirty_since = None;
+            self.last_change = None;
             return Ok(false);
         }
         self.dirty_since.get_or_insert(now);
@@ -206,22 +236,21 @@ impl SaveTracker {
         Ok(true)
     }
 
-    /// The next [`Instant`] at which a save should run, or `None` when clean
-    /// or while another save batch is already in flight.
+    /// The next [`Instant`] at which a save should run, or `None` when clean,
+    /// while another save batch is already in flight, when the configured
+    /// duration overflows [`Instant`], or after automatic retries have paused.
     pub fn next_deadline(&self) -> Option<Instant> {
-        if self.in_flight.is_some() {
+        if self.in_flight {
             return None;
         }
+        if self.last_error.is_some() {
+            return self.retry_until;
+        }
         let (first, last) = (self.dirty_since?, self.last_change?);
-        let debounced = last + self.config.debounce;
-        let deadline = match self.config.max_wait {
-            Some(max_wait) => debounced.min(first + max_wait),
-            None => debounced,
-        };
-        Some(deadline)
+        checked_debounce_deadline(self.config, first, last, Instant::checked_add)
     }
 
-    /// Whether the debounce or `max_wait` deadline has been reached at `now`.
+    /// Whether the debounce, `max_wait`, or retry deadline has been reached at `now`.
     pub fn is_due(&self, now: Instant) -> bool {
         self.next_deadline().is_some_and(|deadline| now >= deadline)
     }
@@ -230,7 +259,7 @@ impl SaveTracker {
     /// in flight. Returns `Ok(None)` when another batch is already in flight
     /// or when `doc` has no unsaved changes.
     pub fn take_batch(&mut self, doc: &Document) -> Result<Option<SaveBatch>, StoreError> {
-        if self.in_flight.is_some() {
+        if self.in_flight {
             return Ok(None);
         }
         let Some(batch) = export_delta(
@@ -240,17 +269,21 @@ impl SaveTracker {
             self.has_saved_once,
         )?
         else {
+            self.observed_version = self.saved_version.clone();
+            self.observed_waiting = self.saved_waiting.clone();
             self.dirty_since = None;
             self.last_change = None;
+            self.retry_until = None;
+            self.consecutive_failures = 0;
             self.last_error = None;
             return Ok(None);
         };
-        self.in_flight = Some(InFlight {
-            version: batch.version.clone(),
-            waiting: batch.waiting.clone(),
-        });
+        self.observed_version = batch.version.clone();
+        self.observed_waiting = batch.waiting.clone();
+        self.in_flight = true;
         self.dirty_since = None;
         self.last_change = None;
+        self.retry_until = None;
         self.last_error = None;
         Ok(Some(batch))
     }
@@ -265,12 +298,21 @@ impl SaveTracker {
         doc: &Document,
         now: Instant,
     ) -> Result<(), StoreError> {
-        self.in_flight = None;
+        self.in_flight = false;
         self.saved_version = batch.version.clone();
         self.saved_waiting = batch.waiting.clone();
         self.has_saved_once = true;
+        self.retry_until = None;
+        self.consecutive_failures = 0;
         self.last_error = None;
-        if self.has_unsaved_changes(doc)? {
+
+        let current_version = doc.version();
+        let current_waiting = doc.export_waiting()?;
+        self.observed_version = current_version;
+        self.observed_waiting = current_waiting;
+        if self.observed_version != self.saved_version
+            || self.observed_waiting != self.saved_waiting
+        {
             self.dirty_since.get_or_insert(now);
             self.last_change.get_or_insert(now);
         } else {
@@ -281,13 +323,44 @@ impl SaveTracker {
     }
 
     /// Records a failed write for the in-flight batch without advancing
-    /// [`Self::saved_version`], arming a retry after the debounce interval.
+    /// [`Self::saved_version`], arming an exponential-backoff retry up to
+    /// `MAX_AUTO_RETRIES` consecutive attempts.
     pub fn mark_failed(&mut self, error: impl Into<String>, now: Instant) {
-        self.in_flight = None;
+        self.in_flight = false;
+        self.consecutive_failures = self.consecutive_failures.saturating_add(1);
         self.last_error = Some(error.into());
-        self.dirty_since = Some(now);
-        self.last_change = Some(now);
+        self.dirty_since = None;
+        self.last_change = None;
+        self.retry_until =
+            retry_delay(self.config, self.consecutive_failures).and_then(|d| now.checked_add(d));
     }
+}
+
+pub(crate) fn checked_debounce_deadline<T: Copy + Ord>(
+    config: AutoSaveConfig,
+    first: T,
+    last: T,
+    add: fn(&T, Duration) -> Option<T>,
+) -> Option<T> {
+    let debounced = add(&last, config.debounce);
+    let capped = config.max_wait.and_then(|max_wait| add(&first, max_wait));
+    match (debounced, capped) {
+        (Some(d), Some(c)) => Some(d.min(c)),
+        (Some(d), None) => Some(d),
+        (None, Some(c)) => Some(c),
+        (None, None) => None,
+    }
+}
+
+pub(crate) fn retry_delay(config: AutoSaveConfig, consecutive_failures: u32) -> Option<Duration> {
+    if consecutive_failures == 0 || consecutive_failures > MAX_AUTO_RETRIES {
+        return None;
+    }
+    let base = config.debounce.max(MIN_RETRY_DELAY);
+    let factor = 1u32 << (consecutive_failures - 1).min(10);
+    let backoff = base.checked_mul(factor)?;
+    let ceiling = MAX_RETRY_DELAY.max(config.debounce);
+    Some(backoff.min(ceiling))
 }
 
 pub(crate) fn export_delta(
@@ -331,7 +404,7 @@ mod tests {
     use lotype_core::test_support::{assert_document, build};
     use lotype_core::{Document, Schema, blocks, p};
 
-    use super::{AutoSaveConfig, SaveStatus, SaveTracker};
+    use super::{AutoSaveConfig, MAX_AUTO_RETRIES, MIN_RETRY_DELAY, SaveStatus, SaveTracker};
     use crate::restore_with_schema;
 
     #[test]
@@ -350,6 +423,18 @@ mod tests {
         doc.insert_text(block, 5, " a").unwrap();
         assert!(tracker.mark_dirty(&doc, t0).unwrap());
         assert_eq!(tracker.status(), SaveStatus::Dirty);
+        assert_eq!(
+            tracker.next_deadline(),
+            Some(t0 + Duration::from_millis(500))
+        );
+
+        // No-op notifications while dirty (e.g. cursor/selection movement) must return
+        // false and must not push the debounce deadline forward.
+        assert!(
+            !tracker
+                .mark_dirty(&doc, t0 + Duration::from_millis(250))
+                .unwrap()
+        );
         assert_eq!(
             tracker.next_deadline(),
             Some(t0 + Duration::from_millis(500))
@@ -379,6 +464,49 @@ mod tests {
     }
 
     #[test]
+    fn duration_max_and_retry_backoff_never_overflow_or_spin_forever() {
+        let manual_only = AutoSaveConfig::new(Duration::MAX).with_max_wait(None);
+        let (mut doc, _) = build(blocks![p!["hello"]]);
+        let mut tracker = SaveTracker::for_loaded(&doc, manual_only).unwrap();
+        let t0 = Instant::now();
+
+        let block = doc.blocks()[0];
+        doc.insert_text(block, 5, "!").unwrap();
+        assert!(tracker.mark_dirty(&doc, t0).unwrap());
+        assert_eq!(tracker.status(), SaveStatus::Dirty);
+        assert_eq!(tracker.next_deadline(), None);
+
+        // Zero-debounce failure uses MIN_RETRY_DELAY with exponential backoff and caps attempts.
+        let zero_cfg = AutoSaveConfig::new(Duration::ZERO).with_max_wait(Some(Duration::ZERO));
+        let mut retry_tracker = SaveTracker::for_new(zero_cfg);
+        assert!(retry_tracker.mark_dirty(&doc, t0).unwrap());
+        let mut prev_delay = Duration::ZERO;
+        for attempt in 1..=MAX_AUTO_RETRIES {
+            let _ = retry_tracker.take_batch(&doc).unwrap().unwrap();
+            retry_tracker.mark_failed("io err", t0);
+            assert_eq!(retry_tracker.status(), SaveStatus::Failed("io err".into()));
+            // Cursor move while Failed does not reset backoff or clear Failed.
+            assert!(
+                !retry_tracker
+                    .mark_dirty(&doc, t0 + Duration::from_millis(10))
+                    .unwrap()
+            );
+            let deadline = retry_tracker.next_deadline().expect("backed-off retry");
+            let delay = deadline.duration_since(t0);
+            assert!(delay >= MIN_RETRY_DELAY);
+            if attempt > 1 {
+                assert!(delay > prev_delay);
+            }
+            prev_delay = delay;
+        }
+        // Exceeding MAX_AUTO_RETRIES pauses background retries while preserving unsaved data.
+        let _ = retry_tracker.take_batch(&doc).unwrap().unwrap();
+        retry_tracker.mark_failed("io err", t0);
+        assert_eq!(retry_tracker.next_deadline(), None);
+        assert!(retry_tracker.has_unsaved_changes(&doc).unwrap());
+    }
+
+    #[test]
     fn edits_during_in_flight_save_and_failures_never_lose_data() {
         let config = AutoSaveConfig::new(Duration::from_millis(200));
         let mut doc = Document::new(Schema::builtin());
@@ -394,10 +522,9 @@ mod tests {
         let first_batch = tracker.take_batch(&doc).unwrap().expect("initial batch");
         assert_eq!(tracker.status(), SaveStatus::Saving);
         assert_eq!(tracker.next_deadline(), None);
-        // Overlapping take_batch while in flight is suppressed.
         assert!(tracker.take_batch(&doc).unwrap().is_none());
 
-        // Simulate a write failure: saved_version does not advance and dirty stays armed.
+        // Simulate a write failure: saved_version does not advance and retry is scheduled.
         tracker.mark_failed("disk full", t0 + Duration::from_millis(50));
         assert_eq!(tracker.status(), SaveStatus::Failed("disk full".into()));
         assert!(tracker.has_unsaved_changes(&doc).unwrap());

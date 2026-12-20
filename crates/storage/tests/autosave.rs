@@ -93,7 +93,14 @@ async fn rapid_edits_coalesce_into_one_debounced_sqlite_write() {
     assert_eq!(saver.status(), SaveStatus::Saved);
 
     let para = doc.insert_block(None, 0, block::PARAGRAPH).unwrap();
-    for (idx, ch) in ['h', 'e', 'l', 'l', 'o'].into_iter().enumerate() {
+    doc.insert_text(para, 0, "h").unwrap();
+    assert!(saver.record(&doc).unwrap());
+    // Status transitions to Dirty synchronously on the caller's thread before any yield.
+    assert_eq!(saver.status(), SaveStatus::Dirty);
+    tokio::time::advance(Duration::from_millis(100)).await;
+    settle_tasks().await;
+
+    for (idx, ch) in [(1, 'e'), (2, 'l'), (3, 'l'), (4, 'o')] {
         doc.insert_text(para, idx, &ch.to_string()).unwrap();
         assert!(saver.record(&doc).unwrap());
         tokio::time::advance(Duration::from_millis(100)).await;
@@ -339,4 +346,109 @@ async fn out_of_order_waiting_updates_persist_and_restore_when_gap_arrives() {
     let final_doc =
         restore_with_schema(Schema::builtin(), store.load(&doc_id).await.unwrap()).unwrap();
     assert_document(&final_doc, None, blocks![p!["base one two"]]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn duration_max_manual_mode_and_zero_debounce_retry_backoff_are_safe() {
+    let store = InstrumentedStore::in_memory();
+    let manual_id = DocId::new("manual");
+    let manual_cfg = AutoSaveConfig::new(Duration::MAX).with_max_wait(None);
+
+    let mut manual_doc = Document::new(Schema::builtin());
+    let p0 = manual_doc.insert_block(None, 0, block::PARAGRAPH).unwrap();
+    manual_doc.insert_text(p0, 0, "manual flush").unwrap();
+
+    let manual_saver = AutoSaver::for_new(store.clone(), manual_id.clone(), manual_cfg);
+    assert!(manual_saver.record(&manual_doc).unwrap());
+    assert_eq!(manual_saver.status(), SaveStatus::Dirty);
+    tokio::time::advance(Duration::from_secs(3600)).await;
+    settle_tasks().await;
+    assert_eq!(store.writes(), 0);
+    manual_saver.flush().await.unwrap();
+    assert_eq!(manual_saver.status(), SaveStatus::Saved);
+    manual_saver.shutdown().await.unwrap();
+
+    // Persistent failure with Duration::ZERO uses bounded backoff (never spins)
+    // and recovers on explicit flush once the store is healthy again.
+    let retry_store = InstrumentedStore::in_memory();
+    retry_store.fail_next(100);
+    let retry_id = DocId::new("backoff");
+    let zero_cfg = AutoSaveConfig::new(Duration::ZERO).with_max_wait(Some(Duration::ZERO));
+
+    let mut doc = Document::new(Schema::builtin());
+    let p1 = doc.insert_block(None, 0, block::PARAGRAPH).unwrap();
+    doc.insert_text(p1, 0, "resilient").unwrap();
+
+    let saver = AutoSaver::for_new(retry_store.clone(), retry_id.clone(), zero_cfg);
+    assert!(saver.record(&doc).unwrap());
+
+    // Advance 5 minutes of virtual time: initial attempt + 5 backed-off retries = 6 attempts max.
+    for _ in 0..30 {
+        tokio::time::advance(Duration::from_secs(10)).await;
+        settle_tasks().await;
+    }
+    assert_eq!(retry_store.writes(), 6);
+    assert_eq!(saver.status(), SaveStatus::Failed("disk busy".into()));
+
+    // Store recovers: explicit flush persists all buffered updates cleanly.
+    retry_store.fail_next(0);
+    saver.flush().await.unwrap();
+    assert_eq!(saver.status(), SaveStatus::Saved);
+    let restored = restore_with_schema(
+        Schema::builtin(),
+        retry_store.load(&retry_id).await.unwrap(),
+    )
+    .unwrap();
+    assert_document(&restored, None, blocks![p!["resilient"]]);
+    saver.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn mid_flight_edit_during_failed_write_does_not_emit_spurious_dirty_glitch() {
+    let store = InstrumentedStore::in_memory();
+    store.fail_next(1);
+    let doc_id = DocId::new("no-glitch");
+    let config = AutoSaveConfig::new(Duration::from_secs(60));
+
+    let mut doc = Document::new(Schema::builtin());
+    let para = doc.insert_block(None, 0, block::PARAGRAPH).unwrap();
+    doc.insert_text(para, 0, "first").unwrap();
+
+    let saver = AutoSaver::for_new(store.clone(), doc_id.clone(), config);
+    let (entered, release) = store.arm_gate().await;
+
+    saver.record(&doc).unwrap();
+    let mut rx = saver.subscribe();
+
+    {
+        let failing_flush = saver.flush();
+        tokio::pin!(failing_flush);
+        tokio::select! {
+            _ = &mut failing_flush => panic!("flush should block at write gate"),
+            () = entered.notified() => {}
+        }
+        assert_eq!(*rx.borrow_and_update(), SaveStatus::Saving);
+
+        // Queue another edit while the failing write is in flight: status stays Saving,
+        // and when the write fails it transitions directly to Failed without Dirty in between.
+        doc.insert_text(para, 5, " second").unwrap();
+        assert!(saver.record(&doc).unwrap());
+        assert_eq!(saver.status(), SaveStatus::Saving);
+
+        release.notify_one();
+        assert!(failing_flush.await.is_err());
+    }
+
+    rx.changed().await.unwrap();
+    assert_eq!(
+        *rx.borrow_and_update(),
+        SaveStatus::Failed("disk busy".into())
+    );
+
+    // Flushing again persists both "first" and " second" in order.
+    saver.flush().await.unwrap();
+    let restored =
+        restore_with_schema(Schema::builtin(), store.load(&doc_id).await.unwrap()).unwrap();
+    assert_document(&restored, None, blocks![p!["first second"]]);
+    saver.shutdown().await.unwrap();
 }
