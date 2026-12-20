@@ -139,7 +139,7 @@ impl DiagramState {
         window: &Window,
         cx: &gpui::Context<Self>,
     ) -> Result<Arc<CachedDiagram>, DiagramError> {
-        let colors = theme_colors(cx.theme());
+        let colors = resolve_colors(&self.options, cx.theme());
         let viewport_w = f32::from(window.viewport_size().width);
         let max_width = (viewport_w - 80.0).clamp(320.0, 1280.0);
         let max_width_bucket = ((max_width / 64.0).round() as u32) * 64;
@@ -501,5 +501,50 @@ impl DiagramState {
             .child(body)
             .children(fullscreen_overlay)
             .into_any_element()
+    }
+}
+
+fn resolve_colors(options: &DiagramOptions, theme: &gpui_component::Theme) -> mermaid::Colors {
+    options
+        .as_raw()
+        .colors
+        .clone()
+        .unwrap_or_else(|| theme_colors(theme))
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui_component::{Theme, ThemeColor, ThemeMode};
+
+    use super::resolve_colors;
+    use crate::{Colors, DiagramOptions};
+
+    #[test]
+    fn default_options_follow_light_and_dark_theme_while_custom_colors_win() {
+        let light_theme = Theme::from(ThemeColor::light().as_ref());
+        let mut dark_theme = Theme::from(ThemeColor::dark().as_ref());
+        dark_theme.mode = ThemeMode::Dark;
+        let default_opts = DiagramOptions::new();
+
+        let light = resolve_colors(&default_opts, &light_theme);
+        let dark = resolve_colors(&default_opts, &dark_theme);
+        assert_ne!(light.bg, dark.bg);
+        assert_ne!(light.fg, dark.fg);
+
+        let custom = Colors {
+            bg: [1, 2, 3, 255],
+            fg: [250, 240, 230, 255],
+            muted: [100, 100, 100, 255],
+            line: [200, 200, 200, 255],
+            surface: [10, 20, 30, 255],
+            surface_alt: [20, 30, 40, 255],
+            border: [50, 60, 70, 255],
+            accent: [12, 34, 56, 255],
+            critical: [220, 20, 20, 255],
+            series: [[1, 2, 3, 255]; 8],
+        };
+        let custom_opts = DiagramOptions::new().with_colors(Some(custom.clone()));
+        assert_eq!(resolve_colors(&custom_opts, &light_theme), custom);
+        assert_eq!(resolve_colors(&custom_opts, &dark_theme), custom);
     }
 }
