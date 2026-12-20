@@ -416,11 +416,11 @@ impl Schema {
             (block::TABLE_ROW, "", &[]),
         ];
         for (name, hint, attrs) in voids {
-            let mut spec = BlockSpec::new(name, None).with_attrs(attrs.iter().copied());
-            if matches!(name, block::IMAGE | block::FILE) {
-                spec = spec.without_style();
-            }
-            schema = schema.block(described(spec, hint));
+            let spec = match name {
+                block::IMAGE | block::FILE => BlockSpec::new(name, None).without_style(),
+                _ => BlockSpec::new(name, None),
+            };
+            schema = schema.block(described(spec.with_attrs(attrs.iter().copied()), hint));
         }
         schema = schema.block(BlockSpec::new(block::TABLE_CELL, Inline));
         for name in [mark::BOLD, mark::ITALIC, mark::UNDERLINE, mark::STRIKE] {
@@ -576,26 +576,19 @@ mod tests {
 
     #[test]
     fn inline_math_spec_follows_registration_order() {
-        fn plain(_: &Atom) -> String {
-            String::new()
-        }
+        let plain: fn(&Atom) -> String = |_| String::new();
+        let first = InlineSpec::new("first_math", plain).as_inline_math("tex");
+        let updated = InlineSpec::new("first_math", plain)
+            .as_inline_math("latex")
+            .with_hint("updated math (`$...$`)");
         let schema = Schema::builtin()
-            .inline(
-                InlineSpec::new("first_math", plain)
-                    .as_inline_math("tex")
-                    .with_hint("first math (`$...$`)"),
-            )
+            .inline(first.with_hint("first math (`$...$`)"))
             .inline(InlineSpec::new("second_math", plain).as_inline_math("src"))
-            .inline(
-                InlineSpec::new("first_math", plain)
-                    .as_inline_math("latex")
-                    .with_hint("updated math (`$...$`)"),
-            );
+            .inline(updated);
         let names: Vec<_> = schema.inline_specs().map(InlineSpec::name).collect();
         assert_eq!(names, ["first_math", "second_math"]);
         let (spec, attr) = schema.inline_math_spec().unwrap();
-        assert_eq!(spec.name(), "first_math");
-        assert_eq!(attr, "latex");
+        assert_eq!((spec.name(), attr), ("first_math", "latex"));
         assert_eq!(spec.hint(), Some("updated math (`$...$`)"));
     }
 }

@@ -239,19 +239,57 @@ impl Editor {
 
     /// Inserts `text` as a fenced block when it is a single Markdown fenced
     /// block whose tag is registered with [`BlockSpec::written_as_fence`],
-    /// returning `true` when handled. Inside a code block or table cell,
-    /// returns `false` so callers fall back to [`Self::paste_text`].
+    /// returning `true` when handled. Supports both text carets/ranges and
+    /// whole-block selections (`Selection::Blocks`); inside a code block or
+    /// table cell, returns `false` so callers fall back to [`Self::paste_text`].
     pub fn paste_fenced(&mut self, text: &str) -> Result<bool> {
-        let (anchor, head) = text_selection(self.selection.as_ref())?;
-        let (start, _) = self.doc.ordered(anchor, head)?;
-        if start.block.column().is_some() || self.doc.role(start.block) == Role::Code {
-            return Ok(false);
-        }
         if !is_single_fenced_block(self.doc.schema(), text) {
             return Ok(false);
         }
-        self.paste_markdown(text)?;
-        Ok(true)
+        match self.selection.clone() {
+            Some(Selection::Text { anchor, head }) => {
+                let (start, _) = self.doc.ordered(anchor, head)?;
+                if start.block.column().is_some() || self.doc.role(start.block) == Role::Code {
+                    return Ok(false);
+                }
+                self.paste_markdown(text)?;
+                if let Some(Selection::Text { anchor, head }) = self.selection
+                    && anchor == head
+                    && self.doc.role(head.block) == Role::Code
+                {
+                    self.selection = Some(Selection::Blocks(vec![head.block]));
+                }
+                Ok(true)
+            }
+            Some(Selection::Blocks(blocks)) => {
+                let Some(&after) = blocks.last() else {
+                    return Ok(false);
+                };
+                if blocks.iter().any(|block| self.doc.is_table_part(*block)) {
+                    return Ok(false);
+                }
+                let mut pasted = Document::new(self.doc.schema().clone());
+                pasted.insert_markdown(None, 0, text)?;
+                self.apply(|doc, _| {
+                    let parent = doc.parent(after)?;
+                    let index = doc.index_of(after)? + 1;
+                    let inserted = doc.insert_document(parent, index, &pasted)?;
+                    for block in &inserted {
+                        if doc.spec(*block)?.is_top_level() {
+                            doc.lift_to_top(*block)?;
+                        }
+                    }
+                    let next = if inserted.is_empty() {
+                        Selection::Blocks(blocks)
+                    } else {
+                        Selection::Blocks(inserted)
+                    };
+                    Ok(Some(next))
+                })?;
+                Ok(true)
+            }
+            _ => Ok(false),
+        }
     }
 
     /// Inserts the blocks of a pasted document, as a step of its own, as
@@ -316,10 +354,13 @@ impl Editor {
                 doc.remove_block(caret.block)?;
             }
             // The text after the caret joins the last pasted block, unless
-            // that holds no text (as a divider does) or is a code block.
+            // that holds no text (as a divider does) or is a code block with
+            // non-empty trailing text that must stay in its own block.
             let last = doc.prev_block(tail)?;
-            let joins =
-                last.is_some_and(|last| doc.text_len(last).is_ok() && doc.role(last) != Role::Code);
+            let tail_empty = doc.text_len(tail)? == 0 && doc.children(Some(tail))?.is_empty();
+            let joins = last.is_some_and(|last| {
+                doc.text_len(last).is_ok() && (tail_empty || doc.role(last) != Role::Code)
+            });
             let caret = match joins {
                 true => doc.merge_backward(tail)?.unwrap_or(Pos::new(tail, 0)),
                 false => Pos::new(tail, 0),
