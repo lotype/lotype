@@ -10,7 +10,7 @@ use gpui_component::input::{Input, InputEvent, InputState};
 use gpui_component::{ActiveTheme, Disableable, Sizable, h_flex};
 use lotype_core::{BlockId, block};
 
-use super::{Attachment, EditorView, Kind, accent_control, control, danger_control, panel};
+use super::{Attachment, EditorView, Kind, accent_control, control, panel};
 use crate::editor::canvas::Row;
 
 const STALE: &str = "This block changed. Cancel and reopen it to see the latest version.";
@@ -32,12 +32,6 @@ pub(super) struct Form {
     busy: Option<Busy>,
     error: Option<String>,
     reveal: bool,
-}
-
-impl Form {
-    pub(super) fn is_busy(&self) -> bool {
-        self.busy.is_some()
-    }
 }
 
 impl EditorView {
@@ -295,22 +289,6 @@ impl EditorView {
         cx.notify();
     }
 
-    fn remove_media_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(form) = &mut self.media.form else {
-            return;
-        };
-        if form.busy.is_some() || self.ai.session.is_some() {
-            return;
-        }
-        if Attachment::read(self.editor.document(), form.block).as_ref() != Some(&form.original) {
-            form.error = Some(STALE.into());
-            cx.notify();
-            return;
-        }
-        let block = form.block;
-        self.remove_media_block(block, window, cx);
-    }
-
     pub(super) fn media_form(&self, form: &Form, cx: &mut Context<Self>) -> impl IntoElement {
         let busy = form.busy.is_some();
         let importing = matches!(form.busy, Some(Busy::Importing { .. }));
@@ -333,9 +311,6 @@ impl EditorView {
             .on_click(
                 cx.listener(|view, _: &ClickEvent, window, cx| view.close_media_form(window, cx)),
             );
-        let remove = danger_control("media-remove", "Remove", !busy, cx).on_click(
-            cx.listener(|view, _: &ClickEvent, window, cx| view.remove_media_form(window, cx)),
-        );
         let browse = self.media.importer.is_some().then(|| {
             control("media-browse", "Choose file")
                 .disabled(busy)
@@ -379,16 +354,9 @@ impl EditorView {
                     .w_full()
                     .gap_2()
                     .flex_wrap()
-                    .justify_between()
-                    .child(
-                        h_flex()
-                            .gap_2()
-                            .flex_wrap()
-                            .children(browse)
-                            .child(save)
-                            .child(cancel),
-                    )
-                    .child(remove),
+                    .children(browse)
+                    .child(save)
+                    .child(cancel),
             )
             .children(form.error.as_ref().map(|error| {
                 div()

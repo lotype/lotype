@@ -7,11 +7,11 @@ use std::rc::Rc;
 
 use gpui::{
     AnyElement, App, ClickEvent, Context, Div, ImageSource, MouseButton, SharedString, StyledImage,
-    Task, Window, div, img, prelude::*, px,
+    Task, div, img, prelude::*, px,
 };
 use gpui_component::button::{Button, ButtonCustomVariant, ButtonVariants};
 use gpui_component::{ActiveTheme, Disableable, Sizable, h_flex, v_flex};
-use lotype_core::{BlockId, BlockKind, Document, Selection};
+use lotype_core::{BlockId, BlockKind, Document};
 
 use super::EditorView;
 use crate::icons;
@@ -112,36 +112,6 @@ impl EditorView {
         self.media.form.as_ref().map(|form| form.block)
     }
 
-    /// Removes the attachment block `block`, closing its form when open and
-    /// returning focus to the editor.
-    pub(super) fn remove_media_block(
-        &mut self,
-        block: BlockId,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if self.ai.session.is_some()
-            || self
-                .media
-                .form
-                .as_ref()
-                .is_some_and(|form| form.block != block || form.is_busy())
-            || Attachment::read(self.editor.document(), block).is_none()
-        {
-            return;
-        }
-        self.press(window, cx);
-        if self
-            .editor
-            .set_selection(Some(Selection::Blocks(vec![block])))
-            .is_ok()
-        {
-            self.media.form = None;
-            self.delete_selection();
-            self.selection_changed(window, cx);
-        }
-    }
-
     pub(super) fn media_block(&self, block: BlockId, cx: &mut Context<Self>) -> Option<AnyElement> {
         let media = Attachment::read(self.editor.document(), block)?;
         let frame = v_flex().min_w_0().gap_2().id(block.to_string());
@@ -153,9 +123,6 @@ impl EditorView {
         let editing = self.ai.session.is_none() && self.media.form.is_none();
         let edit = cx.listener(move |view, _: &ClickEvent, window, cx| {
             view.open_media_form(block, window, cx);
-        });
-        let remove = cx.listener(move |view, _: &ClickEvent, window, cx| {
-            view.remove_media_block(block, window, cx);
         });
         let empty = media.reference.is_empty();
         let symbol = match media.kind {
@@ -169,7 +136,6 @@ impl EditorView {
             (Kind::File, false) => "Edit file",
         };
         let edit = control("media-edit", action).on_click(edit);
-        let remove = danger_control("media-remove", "Remove", true, cx).on_click(remove);
         if empty {
             let placeholder = h_flex()
                 .gap_2()
@@ -184,11 +150,7 @@ impl EditorView {
                         .debug_selector(|| "media-title".into())
                         .child(media.label.clone())
                 }))
-                .when(editing, |row| {
-                    row.child(edit)
-                        .when(media.label.is_empty(), |row| row.child(div().flex_1()))
-                        .child(remove)
-                })
+                .when(editing, |row| row.child(edit))
                 .when(!editing && media.label.is_empty(), |row| row.child(action));
             return Some(frame.child(panel(cx).child(placeholder)).into_any_element());
         }
@@ -230,7 +192,7 @@ impl EditorView {
             .child(icons::icon(symbol))
             .child(title)
             .children(open)
-            .when(editing, |row| row.child(edit).child(remove));
+            .when(editing, |row| row.child(edit));
         let frame = match media.kind {
             Kind::Image => frame
                 .child(image_preview(source, cx))
@@ -273,24 +235,6 @@ fn accent_control(id: &'static str, title: &'static str, enabled: bool, cx: &App
         .small()
         .custom(style)
         .when(enabled, |button| button.bg(accent).cursor_pointer())
-        .disabled(!enabled)
-        .label(title)
-        .debug_selector(move || id.to_owned())
-}
-
-fn danger_control(id: &'static str, title: &'static str, enabled: bool, cx: &App) -> Button {
-    let danger = cx.theme().danger;
-    let style = ButtonCustomVariant::new(cx)
-        .color(danger.opacity(0.12))
-        .foreground(danger)
-        .hover(danger.opacity(0.22))
-        .active(danger.opacity(0.32));
-    Button::new(id)
-        .small()
-        .custom(style)
-        .when(enabled, |button| {
-            button.bg(danger.opacity(0.12)).cursor_pointer()
-        })
         .disabled(!enabled)
         .label(title)
         .debug_selector(move || id.to_owned())
