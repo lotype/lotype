@@ -12,6 +12,9 @@
 //!   GPUI code block view and Tree-sitter syntax highlighting.
 //! - `code-all-languages`: enables every additional Tree-sitter grammar
 //!   shipped by `gpui-component` (implies `code` and `ui`).
+//! - `diagram`: Mermaid diagram blocks rendered natively via `bezel-mermaid`
+//!   (`lotype-diagram`). Combining `diagram` with `ui` also enables the GPUI
+//!   diagram preview and live-edit card.
 //! - `math`: LaTeX block and inline equations with native KaTeX typesetting
 //!   (`lotype-math`). Combining `math` with `ui` also enables the GPUI vector
 //!   equation views and inline equation popover.
@@ -48,6 +51,10 @@ pub use lotype_ai as ai;
 #[cfg(feature = "code")]
 #[doc(inline)]
 pub use lotype_code as code;
+
+#[cfg(feature = "diagram")]
+#[doc(inline)]
+pub use lotype_diagram as diagram;
 
 #[cfg(feature = "math")]
 #[doc(inline)]
