@@ -17,7 +17,7 @@ use gpui::{
 use gpui_component::input::InputState;
 use gpui_component::{ActiveTheme as _, ThemeStyled as _, v_flex};
 use lotype_core::{BlockId, Document, block};
-use lotype_ui::{EditorView, TextDecoration};
+use lotype_ui::{CopyFeedback, EditorView, TextDecoration};
 
 use crate::analyzer::{AnalysisRequest, CodeAnalysis, CodeAnalyzer, HoverAnnotation};
 use crate::highlight::{CODE_FONT as HL_FONT, HighlightCache, build_text_decoration};
@@ -26,7 +26,6 @@ use crate::lsp::LspAnalyzer;
 use crate::twoslash::{ParsedCode, parse_code_annotations};
 
 const ANALYZE_DEBOUNCE: Duration = Duration::from_millis(80);
-pub(super) const COPIED_FEEDBACK: Duration = Duration::from_millis(1400);
 pub(super) const CODE_FONT: &str = HL_FONT;
 
 pub(super) fn elem_id(prefix: &str, block: BlockId) -> SharedString {
@@ -166,7 +165,7 @@ pub(super) struct CodeState {
     pub(super) language_query: String,
     pub(super) language_highlighted: usize,
     pub(super) title_form: Option<TitleForm>,
-    pub(super) copied: Option<(BlockId, Task<()>)>,
+    pub(super) copied: CopyFeedback,
     pub(super) hovered: Option<ActiveHover>,
 }
 
@@ -187,7 +186,7 @@ impl CodeState {
             language_query: String::new(),
             language_highlighted: 0,
             title_form: None,
-            copied: None,
+            copied: CopyFeedback::default(),
             hovered: None,
         }
     }

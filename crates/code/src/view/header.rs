@@ -1,21 +1,18 @@
 //! Header controls for code blocks: language menu, title editor, and Copy.
 
-use std::time::Duration;
-
 use gpui::{
-    AnyElement, App, AppContext as _, ClickEvent, ClipboardItem, Entity, Focusable as _,
-    KeyDownEvent, MouseButton, Window, div, prelude::*, px,
+    AnyElement, App, AppContext as _, ClickEvent, Entity, Focusable as _, KeyDownEvent,
+    MouseButton, Window, div, prelude::*, px,
 };
-use gpui_component::Icon;
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::input::{Input, InputEvent, InputState};
 use gpui_component::{ActiveTheme as _, Disableable as _, Sizable as _, h_flex, v_flex};
 use lotype_core::BlockId;
-use lotype_ui::EditorView;
+use lotype_ui::{CopyButton, EditorView, copy_button};
 
 use super::controls::scroll_reconciler;
 use super::language_menu::initial_language_index;
-use super::{BlockRenderArgs, CODE_FONT, COPIED_FEEDBACK, CodeState, TitleForm, elem_id};
+use super::{BlockRenderArgs, CODE_FONT, CodeState, TitleForm, elem_id};
 use crate::languages::{canonical_language, language_label};
 use crate::twoslash::clean_copy_text;
 
@@ -195,52 +192,20 @@ impl CodeState {
     }
 
     fn render_copy_button(&self, args: &BlockRenderArgs, cx: &gpui::Context<Self>) -> AnyElement {
-        let block_id = args.block;
-        let is_copied = self
-            .copied
-            .as_ref()
-            .is_some_and(|(copied_id, _)| *copied_id == block_id);
-        let tooltip = if is_copied { "Copied" } else { "Copy code" };
         let code = args.code.clone();
         let twoslash = args.twoslash;
-        let state_entity = cx.entity();
-        let editor_view = args.editor_view.clone();
-
-        Button::new(elem_id("code-copy", block_id))
-            .ghost()
-            .xsmall()
-            .icon(Icon::default().data(include_bytes!("../../assets/icons/clipboard.svg")))
-            .tooltip(tooltip)
-            .tooltip_show_delay(Duration::from_millis(250))
-            .accessibility_label(tooltip)
-            .when(is_copied, |button| button.label("Copied"))
-            .debug_selector(|| "code-copy".to_owned())
-            .on_click(move |_: &ClickEvent, _, cx| {
-                let text = clean_copy_text(&code, twoslash);
-                cx.write_to_clipboard(ClipboardItem::new_string(text));
-                let notify_editor = editor_view.clone();
-                state_entity.update(cx, |state, cx| {
-                    let reset = cx.spawn(async move |state, cx| {
-                        cx.background_executor().timer(COPIED_FEEDBACK).await;
-                        let cleared = state.update(cx, |state, cx| {
-                            if state.copied.as_ref().is_some_and(|(id, _)| *id == block_id) {
-                                state.copied = None;
-                                cx.notify();
-                                true
-                            } else {
-                                false
-                            }
-                        });
-                        if matches!(cleared, Ok(true)) {
-                            notify_editor.update(cx, |_, cx| cx.notify());
-                        }
-                    });
-                    state.copied = Some((block_id, reset));
-                    cx.notify();
-                });
-                editor_view.update(cx, |_, cx| cx.notify());
-            })
-            .into_any_element()
+        copy_button(
+            &self.copied,
+            CopyButton {
+                id: elem_id("code-copy", args.block),
+                tooltip: "Copy code",
+                debug_id: "code-copy",
+                editor_view: args.editor_view.clone(),
+            },
+            |state: &mut CodeState| &mut state.copied,
+            move || clean_copy_text(&code, twoslash),
+            cx,
+        )
     }
 }
 
