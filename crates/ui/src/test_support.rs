@@ -11,6 +11,7 @@ use lotype_core::test_support::{BlockNode, assert_editor};
 
 use crate::EditorView;
 
+pub use crate::editor::PeerHighlight;
 pub use compare::{
     CompareConfig, CompareReport, SAVE_VISUALS_ENV, UPDATE_VISUALS_ENV, assert_visual,
     check_visual, compare_images,

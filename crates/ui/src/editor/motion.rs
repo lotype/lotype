@@ -3,8 +3,9 @@
 use std::collections::HashMap;
 
 use gpui::{
-    Context, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Window,
-    point, px,
+    App, Bounds, Context, DispatchPhase, ElementInputHandler, Entity, FocusHandle, IntoElement,
+    MouseButton, MouseDownEvent, MouseExitEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point,
+    Window, canvas, point, prelude::*, px,
 };
 use lotype_core::{BlockId, Pos, Selection};
 use unicode_segmentation::UnicodeSegmentation;
@@ -407,4 +408,31 @@ impl EditorView {
         window.invalidate_character_coordinates();
         cx.notify();
     }
+}
+
+/// Gives the system's text input to the view while it has focus, and the
+/// mouse while it drags a selection, wherever in the window the mouse goes.
+pub(super) fn window_handlers(view: Entity<EditorView>, focus: FocusHandle) -> impl IntoElement {
+    let paint = move |bounds: Bounds<Pixels>, _: (), window: &mut Window, cx: &mut App| {
+        let moved = view.clone();
+        window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
+            if phase == DispatchPhase::Bubble {
+                moved.update(cx, |view, cx| view.mouse_move(event, window, cx));
+            }
+        });
+        let left = view.clone();
+        window.on_mouse_event(move |_: &MouseExitEvent, phase, _, cx| {
+            if phase == DispatchPhase::Bubble {
+                left.update(cx, |view, cx| view.side_menu_leave(cx));
+            }
+        });
+        let released = view.clone();
+        window.on_mouse_event(move |event: &MouseUpEvent, phase, window, cx| {
+            if phase == DispatchPhase::Bubble {
+                released.update(cx, |view, cx| view.mouse_up(event, window, cx));
+            }
+        });
+        window.handle_input(&focus, ElementInputHandler::new(bounds, view), cx);
+    };
+    canvas(|_, _, _| (), paint).absolute().size_full()
 }

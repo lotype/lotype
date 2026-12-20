@@ -111,6 +111,12 @@ pub(crate) struct Shape {
     texty: Rc<Vec<bool>>,
 }
 
+impl Shape {
+    pub(super) fn rows(&self) -> &[Row] {
+        &self.rows
+    }
+}
+
 impl EditorView {
     /// The rows of the blocks shown, and the blocks with text in reading
     /// order, made again only where the document, the closed toggles or the

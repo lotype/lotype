@@ -120,7 +120,8 @@ impl EditorView {
                     _ => td,
                 };
                 let menu = (current == Some(cell)).then(|| self.cell_menu(cell, cx));
-                tr = tr.child(td.child(text).children(menu));
+                let tracked = (!self.measuring).then(|| self.boxes.track(cell));
+                tr = tr.child(td.child(text).children(tracked).children(menu));
             }
             grid = grid.child(tr);
         }

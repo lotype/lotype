@@ -27,6 +27,8 @@ mod visible;
 
 pub(crate) use ai_controls::{Act, send, status, tier};
 pub use alert::{AlertLook, Shade};
+#[cfg(any(test, feature = "test-support"))]
+pub use collab::PeerHighlight;
 pub use media::MediaSource;
 pub use render::{AtomContent, RenderedAtom};
 
@@ -36,9 +38,8 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui::{
-    AnyElement, App, Bounds, Context, CursorStyle, DispatchPhase, ElementInputHandler, Entity,
-    FocusHandle, Focusable, IntoElement, MouseButton, MouseExitEvent, MouseMoveEvent, MouseUpEvent,
-    Pixels, Render, ScrollHandle, Subscription, Window, canvas, div, prelude::*,
+    AnyElement, App, Bounds, Context, CursorStyle, Entity, FocusHandle, Focusable, IntoElement,
+    MouseButton, Pixels, Render, ScrollHandle, Subscription, Window, div, prelude::*,
 };
 use lotype_ai::EditLocation;
 use lotype_core::{
@@ -93,6 +94,8 @@ pub struct EditorView {
     focus: FocusHandle,
     /// Where each block's text was laid out in the last frame.
     layouts: HashMap<BlockId, TextLayout>,
+    /// Where each laid-out row or table cell sat on screen in the last frame.
+    boxes: collab::Boxes,
     /// The blocks laid out, in document order.
     order: Rc<Vec<BlockId>>,
     composition: Option<Composition>,
@@ -163,6 +166,7 @@ impl EditorView {
             editor,
             focus: cx.focus_handle(),
             layouts: HashMap::new(),
+            boxes: collab::Boxes::default(),
             order: Rc::default(),
             composition: None,
             keymap: default_keymap(),
@@ -360,33 +364,6 @@ impl EditorView {
     }
 }
 
-/// Gives the system's text input to the view while it has focus, and the
-/// mouse while it drags a selection, wherever in the window the mouse goes.
-fn window_handlers(view: Entity<EditorView>, focus: FocusHandle) -> impl IntoElement {
-    let paint = move |bounds: Bounds<Pixels>, _: (), window: &mut Window, cx: &mut App| {
-        let moved = view.clone();
-        window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
-            if phase == DispatchPhase::Bubble {
-                moved.update(cx, |view, cx| view.mouse_move(event, window, cx));
-            }
-        });
-        let left = view.clone();
-        window.on_mouse_event(move |_: &MouseExitEvent, phase, _, cx| {
-            if phase == DispatchPhase::Bubble {
-                left.update(cx, |view, cx| view.side_menu_leave(cx));
-            }
-        });
-        let released = view.clone();
-        window.on_mouse_event(move |event: &MouseUpEvent, phase, window, cx| {
-            if phase == DispatchPhase::Bubble {
-                released.update(cx, |view, cx| view.mouse_up(event, window, cx));
-            }
-        });
-        window.handle_input(&focus, ElementInputHandler::new(bounds, view), cx);
-    };
-    canvas(|_, _, _| (), paint).absolute().size_full()
-}
-
 impl Focusable for EditorView {
     fn focus_handle(&self, _: &gpui::App) -> FocusHandle {
         self.focus.clone()
@@ -414,6 +391,7 @@ impl Render for EditorView {
         self.place_links();
         self.ai_refocus_field(window, cx);
         self.layouts.clear();
+        self.boxes.clear();
         self.ai.diffed.clear();
         self.measure_rows();
         let base = window.text_style();
@@ -589,6 +567,6 @@ impl Render for EditorView {
                     .children(self.link_field(window, cx))
                     .children(self.link_toolbar(window, cx))
             })
-            .child(window_handlers(cx.entity(), self.focus.clone()))
+            .child(motion::window_handlers(cx.entity(), self.focus.clone()))
     }
 }

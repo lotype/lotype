@@ -20,7 +20,7 @@ const INDENT: f32 = 24.;
 const DEEPEST_INDENT: usize = 16;
 
 /// How far right a block `depth` deep is.
-fn indent(depth: usize) -> f32 {
+pub(super) fn indent(depth: usize) -> f32 {
     INDENT * depth.min(DEEPEST_INDENT) as f32
 }
 
@@ -267,6 +267,7 @@ impl EditorView {
                     .child(content),
             )
             .children(selected)
+            .children((!self.measuring).then(|| self.boxes.track(row.block)))
             .children(ai_cursor.then(|| super::ai_bar::cursor(cx)))
             // A draft's blocks are read-only even while its AI controls are interactive.
             .children((self.ai.session.is_some() && !self.measuring).then(|| {
