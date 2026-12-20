@@ -237,6 +237,23 @@ impl Editor {
         self.paste_document(&pasted)
     }
 
+    /// Inserts `text` as a fenced block when it is a single Markdown fenced
+    /// block whose tag is registered with [`BlockSpec::written_as_fence`],
+    /// returning `true` when handled. Inside a code block or table cell,
+    /// returns `false` so callers fall back to [`Self::paste_text`].
+    pub fn paste_fenced(&mut self, text: &str) -> Result<bool> {
+        let (anchor, head) = text_selection(self.selection.as_ref())?;
+        let (start, _) = self.doc.ordered(anchor, head)?;
+        if start.block.column().is_some() || self.doc.role(start.block) == Role::Code {
+            return Ok(false);
+        }
+        if !is_single_fenced_block(self.doc.schema(), text) {
+            return Ok(false);
+        }
+        self.paste_markdown(text)?;
+        Ok(true)
+    }
+
     /// Inserts the blocks of a pasted document, as a step of its own, as
     /// ProseMirror pastes a slice: a single paragraph goes into the text at
     /// the caret, and blocks go between the two halves of the block at the
@@ -299,9 +316,10 @@ impl Editor {
                 doc.remove_block(caret.block)?;
             }
             // The text after the caret joins the last pasted block, unless
-            // that holds no text, as a divider does.
+            // that holds no text (as a divider does) or is a code block.
             let last = doc.prev_block(tail)?;
-            let joins = last.is_some_and(|last| doc.text_len(last).is_ok());
+            let joins =
+                last.is_some_and(|last| doc.text_len(last).is_ok() && doc.role(last) != Role::Code);
             let caret = match joins {
                 true => doc.merge_backward(tail)?.unwrap_or(Pos::new(tail, 0)),
                 false => Pos::new(tail, 0),
@@ -388,4 +406,55 @@ fn is_address(text: &str) -> bool {
 /// Whether a paste is one paragraph's text, or nothing.
 fn paragraph_only(top: &[BlockId], spans: &[Span]) -> bool {
     top.is_empty() || top.len() == 1 && !spans.is_empty()
+}
+
+/// Whether `text` is a single CommonMark backtick-fenced block whose opening
+/// tag is registered in `schema` via [`crate::BlockSpec::written_as_fence`].
+fn is_single_fenced_block(schema: &crate::Schema, text: &str) -> bool {
+    let lines: Vec<&str> = text.lines().collect();
+    let Some(first_idx) = lines.iter().position(|line| !line.trim().is_empty()) else {
+        return false;
+    };
+    let Some(last_idx) = lines.iter().rposition(|line| !line.trim().is_empty()) else {
+        return false;
+    };
+    if last_idx <= first_idx {
+        return false;
+    }
+    let Some(open) = strip_fence_indent(lines[first_idx]) else {
+        return false;
+    };
+    let ticks = open.bytes().take_while(|&b| b == b'`').count();
+    if ticks < 3 {
+        return false;
+    }
+    let info = open[ticks..].trim();
+    if info.is_empty() || info.contains('`') {
+        return false;
+    }
+    let Some(tag) = info.split_whitespace().next() else {
+        return false;
+    };
+    if schema.fenced(tag).is_none() {
+        return false;
+    }
+    if !is_closing_fence(lines[last_idx], ticks) {
+        return false;
+    }
+    !lines[first_idx + 1..last_idx]
+        .iter()
+        .any(|line| is_closing_fence(line, ticks))
+}
+
+fn strip_fence_indent(line: &str) -> Option<&str> {
+    let spaces = line.bytes().take_while(|&b| b == b' ').count();
+    (spaces <= 3).then(|| &line[spaces..])
+}
+
+fn is_closing_fence(line: &str, min_ticks: usize) -> bool {
+    let Some(rest) = strip_fence_indent(line) else {
+        return false;
+    };
+    let ticks = rest.bytes().take_while(|&b| b == b'`').count();
+    ticks >= min_ticks && rest[ticks..].trim().is_empty()
 }

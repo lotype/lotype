@@ -27,6 +27,18 @@ impl Editor {
             self.note_rule();
             return Ok(());
         }
+        if let Some(tag) = fenced_block_rule_tag(typed)
+            && let Some(block_name) = self
+                .doc
+                .schema()
+                .fenced(tag)
+                .map(|spec| spec.name().to_owned())
+            && self.takes_type(block, &block_name, text.len() == typed.len())?
+        {
+            self.apply_block_rule_named(block, typed.len(), &block_name, Vec::new())?;
+            self.note_rule();
+            return Ok(());
+        }
         if let Some(rule) = rules::block_rule(typed)
             && self.takes(block, &rule, text.len() == typed.len())?
         {
@@ -155,4 +167,10 @@ impl Editor {
             marks.remove(rule.mark);
         })
     }
+}
+
+/// Extracts the fence tag when `typed` is `` ```<tag> `` at the start of a line.
+fn fenced_block_rule_tag(typed: &str) -> Option<&str> {
+    let tag = typed.strip_suffix(' ')?.strip_prefix("```")?;
+    (!tag.is_empty() && !tag.contains(|c: char| c == '`' || c.is_whitespace())).then_some(tag)
 }
