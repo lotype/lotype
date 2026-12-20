@@ -33,6 +33,7 @@ pub use render::{AtomContent, RenderedAtom};
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
+use std::sync::Arc;
 
 use gpui::{
     AnyElement, App, Bounds, Context, CursorStyle, DispatchPhase, ElementInputHandler, Entity,
@@ -117,6 +118,7 @@ pub struct EditorView {
     /// Where a selection of whole blocks started and where it goes on.
     block_range: Option<(BlockId, BlockId)>,
     slash_items: Vec<SlashItem>,
+    entry_icons: HashMap<String, Arc<[u8]>>,
     slash: slash::SlashMenu,
     toolbar: toolbar::Toolbar,
     links: link::Links,
@@ -177,6 +179,7 @@ impl EditorView {
             rows: Vec::new(),
             block_range: None,
             slash_items: default_slash_items(),
+            entry_icons: HashMap::new(),
             slash: slash::SlashMenu::default(),
             toolbar: toolbar::Toolbar::default(),
             links: link::Links::default(),

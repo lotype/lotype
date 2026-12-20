@@ -69,9 +69,13 @@ impl EditorView {
             restore_with_schema(schema, [from_hex(hex)?]).ok()
         });
         // A copy that cannot go here, as blocks too deep for it, goes in
-        // as its plain text.
+        // as its plain text. Plain text holding a single schema-registered
+        // fenced block (such as ```mermaid) pastes back as that block.
         let pasted = copied.is_some_and(|copied| self.editor.paste_document(&copied).is_ok());
-        if !pasted && let Some(text) = item.text() {
+        if !pasted
+            && let Some(text) = item.text()
+            && !self.editor.paste_fenced(&text).unwrap_or(false)
+        {
             self.editor.paste_text(&text).ok();
         }
     }

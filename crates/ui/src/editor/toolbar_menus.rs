@@ -57,7 +57,9 @@ impl EditorView {
             .filter(|item| doc.schema().block_spec(&item.block_type).is_some())
             .collect();
         let current = types.iter().position(|item| item.describes(doc, first))?;
-        let svg = icons::entry(&types[current].key).unwrap_or(icons::PARAGRAPH);
+        let svg = self
+            .entry_icon(&types[current].key)
+            .unwrap_or(icons::PARAGRAPH);
         let title = types[current].title.clone();
         let toggle = cx.listener(|view: &mut Self, _: &ClickEvent, window, cx| {
             view.toggle_dropdown(Dropdown::BlockType, window, cx);
@@ -85,7 +87,7 @@ impl EditorView {
             .enumerate()
             .filter(|(_, item)| !code(item))
             .map(|(index, item)| {
-                let svg = icons::entry(&item.key).unwrap_or(icons::PARAGRAPH);
+                let svg = self.entry_icon(&item.key).unwrap_or(icons::PARAGRAPH);
                 let title = item.title.clone();
                 let choose = cx.listener(move |view: &mut Self, _: &ClickEvent, window, cx| {
                     if view.ai.session.is_some() {

@@ -50,7 +50,6 @@ icons! {
     PLUS = "plus",
     GRIP = "grip-vertical",
     TRASH = "trash-2",
-    SIGMA = "sigma",
 }
 
 /// An icon drawn from one of the SVGs above, in the text's color.
@@ -79,7 +78,6 @@ pub(crate) fn entry(key: &str) -> Option<&'static [u8]> {
         "table" => TABLE,
         "image" => IMAGE,
         "file" => FILE,
-        "math" => SIGMA,
         _ => return None,
     })
 }

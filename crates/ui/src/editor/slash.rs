@@ -4,6 +4,8 @@
 //! menu's while it shows. gpui-component's popover would take the focus, so
 //! the menu is its list items, placed as `popup` places them.
 
+use std::sync::Arc;
+
 use gpui::{AnyElement, Context, MouseButton, ScrollHandle, Window, div, prelude::*, px};
 use gpui_component::list::ListItem;
 use gpui_component::{ActiveTheme, ThemeStyled, h_flex, v_flex};
@@ -29,6 +31,36 @@ pub(crate) struct SlashMenu {
 }
 
 impl EditorView {
+    /// Registers or overrides the SVG icon rendered for a slash-menu or
+    /// block-type entry with the given `key` (for example `"diagram"`,
+    /// `"math"`, or a built-in block key).
+    pub fn with_entry_icon(mut self, key: impl Into<String>, svg: impl AsRef<[u8]>) -> Self {
+        self.entry_icons.insert(key.into(), Arc::from(svg.as_ref()));
+        self
+    }
+
+    /// Registers a fallback SVG icon for `key` only when the application has
+    /// not already supplied one through [`Self::with_entry_icon`].
+    pub fn with_default_entry_icon(
+        mut self,
+        key: impl Into<String>,
+        svg: impl AsRef<[u8]>,
+    ) -> Self {
+        self.entry_icons
+            .entry(key.into())
+            .or_insert_with(|| Arc::from(svg.as_ref()));
+        self
+    }
+
+    /// Resolves the SVG icon bytes for a slash-menu or block-type entry `key`,
+    /// preferring custom icons registered on this view over built-in defaults.
+    pub fn entry_icon(&self, key: &str) -> Option<&[u8]> {
+        self.entry_icons
+            .get(key)
+            .map(Arc::as_ref)
+            .or_else(|| icons::entry(key))
+    }
+
     /// The query and the entries that match it, while the menu shows.
     pub(super) fn slash_matches(&self) -> Option<(SlashQuery, Vec<SlashItem>)> {
         if self.composition.is_some() {
@@ -148,7 +180,7 @@ impl EditorView {
                 .flex()
                 .items_center()
                 .justify_center()
-                .children(icons::entry(&item.key).map(icon));
+                .children(self.entry_icon(&item.key).map(icon));
             let words = div()
                 .flex_1()
                 .min_w_0()
