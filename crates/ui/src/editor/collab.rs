@@ -64,6 +64,10 @@ pub struct PeerHighlight {
     pub accents: Vec<Bounds<Pixels>>,
     /// Anchor rectangle from which the peer's name tag is positioned, if any.
     pub tag_anchor: Option<Bounds<Pixels>>,
+    /// Computed top-left screen position of the peer's name tag within the
+    /// visible scroll viewport, or `None` when the label is empty or the
+    /// selection lies completely outside the visible viewport.
+    pub tag_origin: Option<Point<Pixels>>,
 }
 
 /// Publishes one person's presence, including when their AI starts or stops editing.
@@ -84,7 +88,6 @@ enum PeerOverlayKind {
     Blocks {
         rects: Vec<Bounds<Pixels>>,
         edges: Vec<Bounds<Pixels>>,
-        first: Bounds<Pixels>,
     },
     Cells {
         rects: Vec<Bounds<Pixels>>,
@@ -195,19 +198,22 @@ impl EditorView {
             .as_ref()
             .map(|presence| presence.collaborators(self.editor.document()))
             .unwrap_or_default();
+        let viewport = self.visible_viewport(None);
         self.collect_peer_overlays(&peers)
             .into_iter()
             .map(|overlay| {
+                let tag_origin = (!overlay.label.is_empty())
+                    .then(|| tag_origin(&overlay.kind, px(48.), viewport))
+                    .flatten();
                 let (fills, accents, tag_anchor) = match overlay.kind {
                     PeerOverlayKind::Text { rects, caret } => {
                         let accents = caret.into_iter().collect();
                         (rects, accents, caret)
                     }
-                    PeerOverlayKind::Blocks {
-                        rects,
-                        edges,
-                        first,
-                    } => (rects, edges, Some(first)),
+                    PeerOverlayKind::Blocks { rects, edges } => {
+                        let first = rects.first().copied();
+                        (rects, edges, first)
+                    }
                     PeerOverlayKind::Cells {
                         rects,
                         frame,
@@ -220,6 +226,7 @@ impl EditorView {
                     fills,
                     accents,
                     tag_anchor,
+                    tag_origin,
                 }
             })
             .collect()
@@ -259,7 +266,9 @@ impl EditorView {
                     }
                     Selection::Blocks(blocks) => {
                         let rects = self.peer_block_rects(blocks);
-                        let first = *rects.first()?;
+                        if rects.is_empty() {
+                            return None;
+                        }
                         let edges = rects
                             .iter()
                             .map(|rect| {
@@ -269,11 +278,7 @@ impl EditorView {
                                 )
                             })
                             .collect();
-                        PeerOverlayKind::Blocks {
-                            rects,
-                            edges,
-                            first,
-                        }
+                        PeerOverlayKind::Blocks { rects, edges }
                     }
                     Selection::Cells { anchor, head } => {
                         let rects = self.peer_cell_rects(*anchor, *head);
@@ -333,6 +338,21 @@ impl EditorView {
             .into_iter()
             .filter_map(|cell| self.boxes.get(cell))
             .collect()
+    }
+
+    /// The un-scrolled on-screen viewport clip rect of `#lotype-editor`.
+    fn visible_viewport(&self, fallback: Option<Bounds<Pixels>>) -> Bounds<Pixels> {
+        let scroll = self.scroll.bounds();
+        if scroll.size.width > Pixels::ZERO && scroll.size.height > Pixels::ZERO {
+            scroll
+        } else {
+            fallback.unwrap_or_else(|| {
+                Bounds::new(
+                    point(Pixels::ZERO, Pixels::ZERO),
+                    size(px(10_000.), px(10_000.)),
+                )
+            })
+        }
     }
 }
 
@@ -431,10 +451,80 @@ fn paint_tag(
         .ok();
 }
 
+fn intersects_vertical(bounds: Bounds<Pixels>, viewport: Bounds<Pixels>) -> bool {
+    bounds.bottom() > viewport.top() && bounds.top() < viewport.bottom()
+}
+
+/// Computes the screen origin for a peer's name tag inside the un-scrolled
+/// `viewport`, returning `None` when the selection is completely off-screen so
+/// pre-rendered rows above or below the viewport never leak orphan badges.
+fn tag_origin(
+    kind: &PeerOverlayKind,
+    tag_width: Pixels,
+    viewport: Bounds<Pixels>,
+) -> Option<Point<Pixels>> {
+    match kind {
+        PeerOverlayKind::Text { caret, .. } => {
+            let caret = (*caret)?;
+            if !intersects_vertical(caret, viewport) {
+                return None;
+            }
+            let y = if caret.top() - TAG_HEIGHT >= viewport.top() {
+                caret.top() - TAG_HEIGHT
+            } else {
+                caret.bottom()
+            };
+            Some(point(caret.left(), y))
+        }
+        PeerOverlayKind::Blocks { rects, .. } => {
+            let idx = rects
+                .iter()
+                .position(|rect| intersects_vertical(*rect, viewport))?;
+            let first = rects[idx];
+            if first.top() - TAG_HEIGHT >= viewport.top() {
+                return Some(point(first.left(), first.top() - TAG_HEIGHT));
+            }
+            let mut group_bottom = first.bottom();
+            for next in &rects[idx + 1..] {
+                if (next.top() - group_bottom).abs() <= px(1.) {
+                    group_bottom = group_bottom.max(next.bottom());
+                } else {
+                    break;
+                }
+            }
+            let max_y = (group_bottom - TAG_HEIGHT).max(first.top());
+            let y = first.top().max(viewport.top()).min(max_y);
+            let x = (first.right() - tag_width).max(first.left());
+            Some(point(x, y))
+        }
+        PeerOverlayKind::Cells { outline, .. } => {
+            if !intersects_vertical(*outline, viewport) {
+                return None;
+            }
+            if outline.top() - TAG_HEIGHT >= viewport.top() {
+                Some(point(outline.left(), outline.top() - TAG_HEIGHT))
+            } else if outline.bottom() + TAG_HEIGHT <= viewport.bottom() {
+                Some(point(outline.left(), outline.bottom()))
+            } else {
+                let max_y = (outline.bottom() - TAG_HEIGHT).max(outline.top());
+                let y = outline.top().max(viewport.top()).min(max_y);
+                let x = (outline.right() - tag_width).max(outline.left());
+                Some(point(x, y))
+            }
+        }
+    }
+}
+
 /// Paints the peers after the text, like the caret, and before the local caret.
 pub(super) fn cursors(view: Entity<EditorView>, peers: Vec<Collaborator>) -> impl IntoElement {
     let paint = move |canvas_bounds: Bounds<Pixels>, _: (), window: &mut Window, cx: &mut App| {
-        let overlays = view.read(cx).collect_peer_overlays(&peers);
+        let (overlays, viewport) = {
+            let editor = view.read(cx);
+            (
+                editor.collect_peer_overlays(&peers),
+                editor.visible_viewport(Some(canvas_bounds)),
+            )
+        };
         if overlays.is_empty() {
             return;
         }
@@ -442,72 +532,37 @@ pub(super) fn cursors(view: Entity<EditorView>, peers: Vec<Collaborator>) -> imp
         for overlay in overlays {
             let color = Hsla::from(rgb(overlay.color));
             let tag = shape_tag(&overlay.label, &font, window);
+            let origin = tag
+                .as_ref()
+                .and_then(|(_, width)| tag_origin(&overlay.kind, *width, viewport));
             match overlay.kind {
                 PeerOverlayKind::Text { rects, caret } => {
                     for bounds in rects {
                         window.paint_quad(fill(bounds, color.opacity(TEXT_OPACITY)));
                     }
-                    let Some(caret) = caret else {
-                        continue;
-                    };
-                    window.paint_quad(fill(caret, color));
-                    if let Some((line, tag_width)) = tag {
-                        let y = if caret.top() - TAG_HEIGHT >= canvas_bounds.top() {
-                            caret.top() - TAG_HEIGHT
-                        } else {
-                            caret.bottom()
-                        };
-                        paint_tag(&line, tag_width, point(caret.left(), y), color, window, cx);
+                    if let Some(caret) = caret {
+                        window.paint_quad(fill(caret, color));
                     }
                 }
-                PeerOverlayKind::Blocks {
-                    rects,
-                    edges,
-                    first,
-                } => {
+                PeerOverlayKind::Blocks { rects, edges } => {
                     for bounds in rects {
                         window.paint_quad(fill(bounds, color.opacity(AREA_OPACITY)));
                     }
                     for edge in edges {
                         window.paint_quad(fill(edge, color));
                     }
-                    if let Some((line, tag_width)) = tag {
-                        let origin = if first.top() - TAG_HEIGHT >= canvas_bounds.top() {
-                            point(first.left(), first.top() - TAG_HEIGHT)
-                        } else {
-                            point(
-                                (first.right() - tag_width).max(first.left()),
-                                first.top().max(canvas_bounds.top()),
-                            )
-                        };
-                        paint_tag(&line, tag_width, origin, color, window, cx);
-                    }
                 }
-                PeerOverlayKind::Cells {
-                    rects,
-                    frame,
-                    outline,
-                } => {
+                PeerOverlayKind::Cells { rects, frame, .. } => {
                     for bounds in rects {
                         window.paint_quad(fill(bounds, color.opacity(AREA_OPACITY)));
                     }
                     for edge in frame {
                         window.paint_quad(fill(edge, color));
                     }
-                    if let Some((line, tag_width)) = tag {
-                        let origin = if outline.top() - TAG_HEIGHT >= canvas_bounds.top() {
-                            point(outline.left(), outline.top() - TAG_HEIGHT)
-                        } else if outline.bottom() + TAG_HEIGHT <= canvas_bounds.bottom() {
-                            point(outline.left(), outline.bottom())
-                        } else {
-                            point(
-                                (outline.right() - tag_width).max(outline.left()),
-                                outline.top().max(canvas_bounds.top()),
-                            )
-                        };
-                        paint_tag(&line, tag_width, origin, color, window, cx);
-                    }
                 }
+            }
+            if let (Some((line, tag_width)), Some(origin)) = (tag, origin) {
+                paint_tag(&line, tag_width, origin, color, window, cx);
             }
         }
     };

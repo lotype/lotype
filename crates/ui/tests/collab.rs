@@ -325,3 +325,88 @@ fn peer_cell_selections_tint_and_frame_rectangular_cell_ranges(cx: &mut TestAppC
     assert_eq!(outline.right(), b11.right());
     assert_eq!(outline.bottom(), b11.bottom());
 }
+
+#[gpui::test]
+fn scrolled_peer_selections_keep_tags_inside_viewport_and_suppress_offscreen_ghost_tags(
+    cx: &mut TestAppContext,
+) {
+    use gpui::{ScrollDelta, ScrollEvent, point, px};
+    use lotype_core::block;
+
+    let mut doc = Document::new(Schema::builtin());
+    let mut ids = Vec::new();
+    for idx in 0..80 {
+        let id = doc.insert_block(None, idx, block::PARAGRAPH).unwrap();
+        doc.insert_text(id, 0, &format!("Paragraph {idx}")).unwrap();
+        ids.push(id);
+    }
+
+    let mut peer = Document::new(Schema::builtin());
+    peer.import(&doc.export_snapshot().unwrap()).unwrap();
+
+    let mut local = Editor::new(doc);
+    local
+        .set_selection(Some(Selection::caret(Pos::new(ids[0], 0))))
+        .unwrap();
+
+    let presence = Presence::new();
+    let mut ed = EditorTestContext::with_view(cx, |cx| {
+        EditorView::new(local, cx).with_presence(presence.clone())
+    });
+
+    let target = ids[5];
+    let sent = Presence::publish(
+        &peer,
+        "Alice",
+        0x33_66ff,
+        Some(&Selection::Blocks(vec![target])),
+    );
+    presence.apply(&sent).unwrap();
+    ed.view.update(ed.cx, |_, cx| cx.notify());
+    ed.settle();
+
+    // Scroll so `target` sits right near the top edge of the scrolled viewport (`top == 4px`),
+    // where `canvas_bounds.top()` is negative (`< -100px`) while the visible viewport top is `0px`.
+    let initial_top = ed
+        .view
+        .read_with(ed.cx, |view, _| view.block_bounds(target).unwrap().top());
+    let scroll_to_top_edge = f32::from(initial_top - px(4.));
+    ed.cx.simulate_event(ScrollEvent {
+        position: point(px(200.), px(200.)),
+        delta: ScrollDelta::Pixels(point(px(0.), px(-scroll_to_top_edge))),
+        ..Default::default()
+    });
+    ed.settle();
+
+    let (near_top_bounds, near_top_hl) = ed.view.read_with(ed.cx, |view, _| {
+        (view.block_bounds(target).unwrap(), view.peer_highlights())
+    });
+    assert!(near_top_bounds.top() >= px(0.) && near_top_bounds.top() < px(16.));
+    let tag_origin = near_top_hl[0]
+        .tag_origin
+        .expect("visible block near scrolled viewport top must show its name tag");
+    assert!(
+        tag_origin.y >= px(0.),
+        "name tag must stay inside the visible scroll viewport instead of clipping above 0px"
+    );
+    assert!(tag_origin.y <= near_top_bounds.bottom());
+
+    // Scroll another 120px down so `target` moves completely above the visible viewport,
+    // while still laid out in the virtualized pre-render buffer (`Plan::Lay`).
+    ed.cx.simulate_event(ScrollEvent {
+        position: point(px(200.), px(200.)),
+        delta: ScrollDelta::Pixels(point(px(0.), px(-120.))),
+        ..Default::default()
+    });
+    ed.settle();
+
+    let (offscreen_bounds, offscreen_hl) = ed.view.read_with(ed.cx, |view, _| {
+        (view.block_bounds(target).unwrap(), view.peer_highlights())
+    });
+    assert!(offscreen_bounds.bottom() <= px(0.));
+    assert_eq!(offscreen_hl.len(), 1);
+    assert_eq!(
+        offscreen_hl[0].tag_origin, None,
+        "off-screen pre-rendered selection must not clamp a floating ghost tag into the viewport"
+    );
+}
