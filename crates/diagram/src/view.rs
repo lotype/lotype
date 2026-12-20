@@ -2,21 +2,23 @@
 
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::time::Duration;
 
 use gpui::{
     AnyElement, App, AppContext as _, ClickEvent, CursorStyle, Entity, Focusable as _, FontWeight,
-    MouseButton, MouseDownEvent, RenderImage, SharedString, Task, Window, div, prelude::*,
+    MouseButton, MouseDownEvent, RenderImage, SharedString, Window, div, prelude::*,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::scroll::ScrollableElement as _;
-use gpui_component::{ActiveTheme as _, Disableable as _, Sizable as _, h_flex, v_flex};
+use gpui_component::{ActiveTheme as _, Icon, Sizable as _, h_flex, v_flex};
 use lotype_core::{BlockId, Document, Pos, Selection};
-use lotype_ui::{BlockContent, EditorView};
+use lotype_ui::{BlockContent, CopyFeedback, EditorView};
 
 use crate::card::{
     DiagramCardProps, RenderedPreview, render_copy_button, render_diagram_card, render_error_banner,
 };
 use crate::engine::{DiagramError, DiagramOptions, detect_type, kind_label, render_svg_with};
+use crate::fullscreen::{FullscreenProps, FullscreenState, render_fullscreen_modal};
 use crate::host::{DEFAULT_MONO_FONT, DEFAULT_SANS_FONT, GpuiHost};
 use crate::render::{CachedDiagram, diagram_element, rasterize_diagram, theme_colors};
 use crate::{BLOCK_TYPE, allows_selection_toolbar, slash_item};
@@ -25,11 +27,12 @@ pub use crate::host::IconResolver;
 
 const MAX_DIAGRAM_CACHE: usize = 128;
 const MAX_RASTER_CACHE: usize = 256;
-const ZOOM_STEPS: [u16; 6] = [50, 75, 100, 125, 150, 200];
-const DEFAULT_ZOOM_PCT: u16 = 100;
+pub(crate) const MIN_ZOOM_PCT: u16 = 25;
+pub(crate) const MAX_ZOOM_PCT: u16 = 400;
+pub(crate) const DEFAULT_ZOOM_PCT: u16 = 100;
 const DEFAULT_SLASH_ICON: &[u8] = include_bytes!("../assets/icons/diagram.svg");
 
-fn elem_id(prefix: &str, block: BlockId) -> SharedString {
+pub(crate) fn elem_id(prefix: &str, block: BlockId) -> SharedString {
     SharedString::from(format!("{prefix}-{block}"))
 }
 
@@ -101,8 +104,9 @@ pub(crate) struct DiagramState {
     diagrams: HashMap<DiagramCacheKey, Result<Arc<CachedDiagram>, DiagramError>>,
     rasters: HashMap<(u64, u16), Arc<RenderImage>>,
     last_valid: HashMap<BlockId, Arc<CachedDiagram>>,
-    zoom_pct: HashMap<BlockId, u16>,
-    pub(crate) copied: Option<(SharedString, Task<()>)>,
+    pub(crate) zoom_pct: HashMap<BlockId, u16>,
+    pub(crate) fullscreen: Option<FullscreenState>,
+    pub(crate) copied: CopyFeedback,
 }
 
 impl DiagramState {
@@ -115,7 +119,8 @@ impl DiagramState {
             rasters: HashMap::new(),
             last_valid: HashMap::new(),
             zoom_pct: HashMap::new(),
-            copied: None,
+            fullscreen: None,
+            copied: CopyFeedback::default(),
         }
     }
 
@@ -123,27 +128,9 @@ impl DiagramState {
         let alive = |block: &BlockId| doc.block_type(*block).ok().as_deref() == Some(BLOCK_TYPE);
         self.last_valid.retain(|block, _| alive(block));
         self.zoom_pct.retain(|block, _| alive(block));
-    }
-
-    fn zoom_for(&self, block: BlockId) -> u16 {
-        self.zoom_pct
-            .get(&block)
-            .copied()
-            .unwrap_or(DEFAULT_ZOOM_PCT)
-    }
-
-    fn step_zoom(&mut self, block: BlockId, delta: isize) {
-        let current = self.zoom_for(block);
-        let idx = ZOOM_STEPS
-            .iter()
-            .position(|&step| step == current)
-            .unwrap_or(2);
-        let next = (idx as isize + delta).clamp(0, (ZOOM_STEPS.len() - 1) as isize) as usize;
-        self.zoom_pct.insert(block, ZOOM_STEPS[next]);
-    }
-
-    fn reset_zoom(&mut self, block: BlockId) {
-        self.zoom_pct.insert(block, DEFAULT_ZOOM_PCT);
+        if self.fullscreen.as_ref().is_some_and(|fs| !alive(&fs.block)) {
+            self.fullscreen = None;
+        }
     }
 
     fn diagram_cached(
@@ -218,7 +205,10 @@ impl DiagramState {
         zoom_pct: u16,
         cx: &gpui::Context<Self>,
     ) -> Result<RenderedPreview, DiagramError> {
-        let key = (diagram.id, zoom_pct);
+        // Quantize raster scale to 25% buckets so smooth wheel zooming stays
+        // crisp without thrashing resvg on every trackpad tick.
+        let raster_bucket = ((zoom_pct + 12) / 25 * 25).clamp(MIN_ZOOM_PCT, MAX_ZOOM_PCT);
+        let key = (diagram.id, raster_bucket);
         if let Some(image) = self.rasters.get(&key) {
             return Ok(RenderedPreview {
                 image: image.clone(),
@@ -229,7 +219,7 @@ impl DiagramState {
         if self.rasters.len() >= MAX_RASTER_CACHE {
             self.rasters.clear();
         }
-        let zoom = f32::from(zoom_pct) / 100.0;
+        let zoom = f32::from(raster_bucket) / 100.0;
         let svg_renderer = cx.svg_renderer();
         let image =
             rasterize_diagram(&svg_renderer, diagram, zoom).map_err(|message| DiagramError {
@@ -260,13 +250,17 @@ impl DiagramState {
         let editor_view = content.view().clone();
         let source_text = content.document.plain_text(block).unwrap_or_default();
         let trimmed = source_text.trim();
-        let zoom_pct = self.zoom_for(block);
-        let zoom = f32::from(zoom_pct) / 100.0;
 
         self.prune_blocks(content.document);
+        if editing && self.fullscreen.as_ref().is_some_and(|fs| fs.block == block) {
+            self.fullscreen = None;
+        }
 
         let diagram_result = if trimmed.is_empty() {
             self.last_valid.remove(&block);
+            if self.fullscreen.as_ref().is_some_and(|fs| fs.block == block) {
+                self.fullscreen = None;
+            }
             None
         } else {
             let parsed = self.diagram_cached(trimmed, window, cx);
@@ -285,19 +279,45 @@ impl DiagramState {
             None => "Mermaid".to_owned(),
         };
 
-        let rendered_preview = diagram_result
-            .map(|res| res.and_then(|diagram| self.raster_cached(&diagram, zoom_pct, cx)));
+        let inline_preview = diagram_result.as_ref().map(|res| match res {
+            Ok(diagram) => self.raster_cached(diagram, DEFAULT_ZOOM_PCT, cx),
+            Err(err) => Err(err.clone()),
+        });
 
         if !editing {
+            let fullscreen_overlay = self
+                .fullscreen
+                .as_ref()
+                .filter(|fs| fs.block == block)
+                .map(|fs| (fs.focus.clone(), fs.pan, fs.drag_origin.is_some()))
+                .and_then(|(focus, pan, dragging)| {
+                    let diagram = diagram_result.as_ref()?.as_ref().ok()?;
+                    let zoom_pct = self.zoom_for(block);
+                    let preview = self.raster_cached(diagram, zoom_pct, cx).ok()?;
+                    Some(render_fullscreen_modal(
+                        editor_view.clone(),
+                        FullscreenProps {
+                            block,
+                            title: title.clone(),
+                            preview,
+                            zoom_pct,
+                            pan,
+                            dragging,
+                            focus,
+                        },
+                        window,
+                        cx,
+                    ))
+                });
+
             return self.render_preview_block(
                 block,
                 editable,
                 editor_view,
                 title,
                 source_text,
-                rendered_preview,
-                zoom_pct,
-                zoom,
+                inline_preview,
+                fullscreen_overlay,
                 cx,
             );
         }
@@ -306,7 +326,7 @@ impl DiagramState {
             .last_valid
             .get(&block)
             .cloned()
-            .and_then(|stale| self.raster_cached(&stale, zoom_pct, cx).ok());
+            .and_then(|stale| self.raster_cached(&stale, DEFAULT_ZOOM_PCT, cx).ok());
         let source = div().w_full().children(content.text).into_any_element();
         let editor_for_done = editor_view.clone();
 
@@ -319,9 +339,9 @@ impl DiagramState {
                 empty_placeholder: "Type Mermaid syntax, e.g. flowchart LR\\n  A --> B",
                 source_text,
                 copy_key: elem_id("diagram-copy", block),
-                preview: rendered_preview,
+                preview: inline_preview,
                 stale_preview,
-                zoom,
+                zoom: 1.0,
                 source,
                 done_id: elem_id("diagram-done", block),
                 on_done: Box::new(move |_, window, cx| {
@@ -347,8 +367,7 @@ impl DiagramState {
         title: String,
         source_text: String,
         rendered_preview: Option<Result<RenderedPreview, DiagramError>>,
-        zoom_pct: u16,
-        zoom: f32,
+        fullscreen_overlay: Option<AnyElement>,
         cx: &gpui::Context<Self>,
     ) -> AnyElement {
         let theme = cx.theme();
@@ -357,6 +376,24 @@ impl DiagramState {
         let muted_bg = theme.muted;
         let danger = theme.danger;
         let has_diagram = matches!(rendered_preview, Some(Ok(_)));
+
+        let state_fullscreen = cx.entity();
+        let editor_fullscreen = editor_view.clone();
+        let fullscreen_button = Button::new(elem_id("diagram-fullscreen", block))
+            .ghost()
+            .xsmall()
+            .icon(Icon::default().data(include_bytes!("../assets/icons/maximize-2.svg")))
+            .tooltip("Fullscreen")
+            .tooltip_show_delay(Duration::from_millis(250))
+            .accessibility_label("Fullscreen")
+            .debug_selector(|| "diagram-fullscreen".to_owned())
+            .on_click(move |_: &ClickEvent, window, cx| {
+                state_fullscreen.update(cx, |state, cx| {
+                    state.open_fullscreen(block, window, cx);
+                    cx.notify();
+                });
+                editor_fullscreen.update(cx, |_, cx| cx.notify());
+            });
 
         let header = h_flex()
             .w_full()
@@ -379,14 +416,7 @@ impl DiagramState {
                 h_flex()
                     .gap_1()
                     .items_center()
-                    .when(has_diagram, |row| {
-                        row.child(self.render_zoom_controls(
-                            block,
-                            zoom_pct,
-                            editor_view.clone(),
-                            cx,
-                        ))
-                    })
+                    .when(has_diagram, |row| row.child(fullscreen_button))
                     .child(render_copy_button(
                         self,
                         elem_id("diagram-copy", block),
@@ -414,7 +444,7 @@ impl DiagramState {
                     rendered.image,
                     rendered.width,
                     rendered.height,
-                    zoom,
+                    1.0,
                 ))
                 .overflow_x_scrollbar()
                 .id(elem_id("diagram-scroll", block))
@@ -469,73 +499,7 @@ impl DiagramState {
             .debug_selector(|| "diagram-block".to_owned())
             .child(header)
             .child(body)
-            .into_any_element()
-    }
-
-    fn render_zoom_controls(
-        &self,
-        block: BlockId,
-        zoom_pct: u16,
-        editor_view: Entity<EditorView>,
-        cx: &gpui::Context<Self>,
-    ) -> AnyElement {
-        let state_out = cx.entity();
-        let state_reset = cx.entity();
-        let state_in = cx.entity();
-        let ed_out = editor_view.clone();
-        let ed_reset = editor_view.clone();
-        let ed_in = editor_view;
-
-        h_flex()
-            .gap_0p5()
-            .items_center()
-            .child(
-                Button::new(elem_id("diagram-zoom-out", block))
-                    .ghost()
-                    .xsmall()
-                    .label("−")
-                    .tooltip("Zoom out")
-                    .disabled(zoom_pct <= ZOOM_STEPS[0])
-                    .debug_selector(|| "diagram-zoom-out".to_owned())
-                    .on_click(move |_: &ClickEvent, _, cx| {
-                        state_out.update(cx, |state, cx| {
-                            state.step_zoom(block, -1);
-                            cx.notify();
-                        });
-                        ed_out.update(cx, |_, cx| cx.notify());
-                    }),
-            )
-            .child(
-                Button::new(elem_id("diagram-zoom-reset", block))
-                    .ghost()
-                    .xsmall()
-                    .label(format!("{zoom_pct}%"))
-                    .tooltip("Reset zoom")
-                    .debug_selector(|| "diagram-zoom-reset".to_owned())
-                    .on_click(move |_: &ClickEvent, _, cx| {
-                        state_reset.update(cx, |state, cx| {
-                            state.reset_zoom(block);
-                            cx.notify();
-                        });
-                        ed_reset.update(cx, |_, cx| cx.notify());
-                    }),
-            )
-            .child(
-                Button::new(elem_id("diagram-zoom-in", block))
-                    .ghost()
-                    .xsmall()
-                    .label("+")
-                    .tooltip("Zoom in")
-                    .disabled(zoom_pct >= *ZOOM_STEPS.last().unwrap_or(&200))
-                    .debug_selector(|| "diagram-zoom-in".to_owned())
-                    .on_click(move |_: &ClickEvent, _, cx| {
-                        state_in.update(cx, |state, cx| {
-                            state.step_zoom(block, 1);
-                            cx.notify();
-                        });
-                        ed_in.update(cx, |_, cx| cx.notify());
-                    }),
-            )
+            .children(fullscreen_overlay)
             .into_any_element()
     }
 }

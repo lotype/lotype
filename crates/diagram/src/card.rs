@@ -1,24 +1,21 @@
 //! Diagram preview header, live-edit card, error banner, and single-button Copy.
 
 use std::sync::Arc;
-use std::time::Duration;
 
 use gpui::{
-    AnyElement, App, ClickEvent, ClipboardItem, Entity, FontWeight, MouseButton, RenderImage,
-    SharedString, Window, div, prelude::*,
+    AnyElement, App, ClickEvent, Entity, FontWeight, MouseButton, RenderImage, SharedString,
+    Window, div, prelude::*,
 };
 use gpui_component::button::{Button, ButtonCustomVariant, ButtonVariants as _};
 use gpui_component::scroll::ScrollableElement as _;
-use gpui_component::{ActiveTheme as _, Icon, Sizable as _, h_flex, v_flex};
-use lotype_ui::EditorView;
+use gpui_component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
+use lotype_ui::{CopyButton, EditorView, copy_button};
 
 use crate::engine::DiagramError;
 use crate::format_fenced_mermaid;
 use crate::host::DEFAULT_MONO_FONT;
 use crate::render::diagram_element;
 use crate::view::DiagramState;
-
-const COPIED_FEEDBACK: Duration = Duration::from_millis(1400);
 
 pub(crate) type ActionHandler = Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
 
@@ -219,55 +216,18 @@ pub(crate) fn render_copy_button(
     editor_view: Entity<EditorView>,
     cx: &gpui::Context<DiagramState>,
 ) -> AnyElement {
-    let is_copied = state
-        .copied
-        .as_ref()
-        .is_some_and(|(copied_key, _)| *copied_key == copy_key);
-    let tooltip = if is_copied { "Copied" } else { "Copy Mermaid" };
-    let state_entity = cx.entity();
-    let key_for_click = copy_key.clone();
-
-    Button::new(copy_key)
-        .ghost()
-        .xsmall()
-        .icon(Icon::default().data(include_bytes!("../assets/icons/clipboard.svg")))
-        .tooltip(tooltip)
-        .tooltip_show_delay(Duration::from_millis(250))
-        .accessibility_label(tooltip)
-        .when(is_copied, |button| button.label("Copied"))
-        .debug_selector(|| "diagram-copy".to_owned())
-        .on_click(move |_: &ClickEvent, _, cx| {
-            let fenced = format_fenced_mermaid(&source_text);
-            cx.write_to_clipboard(ClipboardItem::new_string(fenced));
-            let notify_editor = editor_view.clone();
-            let active_key = key_for_click.clone();
-            state_entity.update(cx, |state, cx| {
-                let clear_key = active_key.clone();
-                let reset = cx.spawn(async move |state, cx| {
-                    cx.background_executor().timer(COPIED_FEEDBACK).await;
-                    let cleared = state.update(cx, |state, cx| {
-                        if state
-                            .copied
-                            .as_ref()
-                            .is_some_and(|(key, _)| *key == clear_key)
-                        {
-                            state.copied = None;
-                            cx.notify();
-                            true
-                        } else {
-                            false
-                        }
-                    });
-                    if matches!(cleared, Ok(true)) {
-                        notify_editor.update(cx, |_, cx| cx.notify());
-                    }
-                });
-                state.copied = Some((active_key, reset));
-                cx.notify();
-            });
-            editor_view.update(cx, |_, cx| cx.notify());
-        })
-        .into_any_element()
+    copy_button(
+        &state.copied,
+        CopyButton {
+            id: copy_key,
+            tooltip: "Copy Mermaid",
+            debug_id: "diagram-copy",
+            editor_view,
+        },
+        |state: &mut DiagramState| &mut state.copied,
+        move || format_fenced_mermaid(&source_text),
+        cx,
+    )
 }
 
 fn render_done_button(id: SharedString, on_done: ActionHandler, cx: &App) -> AnyElement {

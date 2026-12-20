@@ -1,6 +1,8 @@
 #![cfg(feature = "test-support")]
 
-use gpui::{ClipboardItem, Modifiers, TestAppContext};
+use gpui::{
+    ClipboardItem, Modifiers, MouseButton, ScrollDelta, ScrollEvent, TestAppContext, point, px,
+};
 use lotype_core::{Document, Editor, Pos, Schema, Selection};
 use lotype_diagram::{
     BLOCK_TYPE, DiagramBlocks, block_source, extend_schema, format_fenced_mermaid,
@@ -236,4 +238,98 @@ fn slash_icon_registers_default_and_supports_custom_overrides(cx: &mut TestAppCo
         ed_slash.editor(|editor| editor.document().block_type(first).unwrap()),
         BLOCK_TYPE
     );
+}
+
+#[gpui::test]
+fn zoom_controls_live_in_fullscreen_while_inline_bar_shows_fullscreen_and_copy(
+    cx: &mut TestAppContext,
+) {
+    let schema = extend_schema(Schema::builtin());
+    let mut doc = Document::new(schema);
+    let ids = doc
+        .insert_markdown(None, 0, "Above\n\n```mermaid\nflowchart LR\n  A --> B\n```")
+        .unwrap();
+    let mut editor = Editor::new(doc);
+    editor
+        .set_selection(Some(Selection::caret(Pos::new(ids[0], 0))))
+        .unwrap();
+
+    let mut ed = EditorTestContext::with_view(cx, |cx| {
+        let view = EditorView::new(editor, cx);
+        lotype_diagram::install(view, cx)
+    });
+
+    // Inline preview bar shows only Fullscreen and Copy; no inline zoom controls.
+    assert!(ed.cx.debug_bounds("diagram-fullscreen").is_some());
+    assert!(ed.cx.debug_bounds("diagram-copy").is_some());
+    assert!(ed.cx.debug_bounds("diagram-zoom-in").is_none());
+    assert!(ed.cx.debug_bounds("diagram-zoom-out").is_none());
+    assert!(ed.cx.debug_bounds("diagram-fullscreen-modal").is_none());
+
+    // Clicking Fullscreen opens the fullscreen viewer with zoom controls and close button
+    // (and no duplicate copy button inside the fullscreen modal).
+    let fs_btn = ed.cx.debug_bounds("diagram-fullscreen").unwrap().center();
+    ed.cx.simulate_click(fs_btn, Modifiers::none());
+    ed.settle();
+    let modal_bounds = ed.cx.debug_bounds("diagram-fullscreen-modal").unwrap();
+    assert!(ed.cx.debug_bounds("diagram-zoom-in").is_some());
+    assert!(ed.cx.debug_bounds("diagram-zoom-out").is_some());
+    assert!(ed.cx.debug_bounds("diagram-zoom-reset").is_some());
+    assert!(ed.cx.debug_bounds("diagram-fullscreen-close").is_some());
+    if let Some(copy_bounds) = ed.cx.debug_bounds("diagram-copy") {
+        // Any remaining diagram-copy selector belongs to the inline block underneath,
+        // not the fullscreen header bar.
+        assert_ne!(
+            copy_bounds.top(),
+            ed.cx
+                .debug_bounds("diagram-fullscreen-close")
+                .unwrap()
+                .top()
+        );
+    }
+    assert!(modal_bounds.size.width > px(0.));
+
+    // Exercise zoom in, wheel zoom, drag-to-pan, and reset inside fullscreen.
+    let initial_surface = ed.cx.debug_bounds("diagram-fullscreen-surface").unwrap();
+    let canvas_center = ed
+        .cx
+        .debug_bounds("diagram-fullscreen-canvas")
+        .unwrap()
+        .center();
+
+    // Mouse wheel up zooms the diagram larger.
+    ed.cx.simulate_event(ScrollEvent {
+        position: canvas_center,
+        delta: ScrollDelta::Pixels(point(px(0.), px(120.))),
+        ..Default::default()
+    });
+    ed.settle();
+    let zoomed_surface = ed.cx.debug_bounds("diagram-fullscreen-surface").unwrap();
+    assert!(zoomed_surface.size.width > initial_surface.size.width);
+
+    // Dragging on the fullscreen canvas pans the diagram surface.
+    let drag_end = point(canvas_center.x + px(48.), canvas_center.y + px(32.));
+    ed.cx
+        .simulate_mouse_down(canvas_center, MouseButton::Left, Modifiers::none());
+    ed.cx
+        .simulate_mouse_move(drag_end, Some(MouseButton::Left), Modifiers::none());
+    ed.cx
+        .simulate_mouse_up(drag_end, MouseButton::Left, Modifiers::none());
+    ed.settle();
+    let panned_surface = ed.cx.debug_bounds("diagram-fullscreen-surface").unwrap();
+    assert!(panned_surface.origin.x > zoomed_surface.origin.x);
+    assert!(panned_surface.origin.y > zoomed_surface.origin.y);
+
+    // Reset restores both 100% zoom and centered pan position.
+    let zoom_reset = ed.cx.debug_bounds("diagram-zoom-reset").unwrap().center();
+    ed.cx.simulate_click(zoom_reset, Modifiers::none());
+    ed.settle();
+    let reset_surface = ed.cx.debug_bounds("diagram-fullscreen-surface").unwrap();
+    assert_eq!(reset_surface.size.width, initial_surface.size.width);
+    assert_eq!(reset_surface.origin, initial_surface.origin);
+
+    // Pressing Escape exits fullscreen cleanly.
+    ed.keys("escape");
+    assert!(ed.cx.debug_bounds("diagram-fullscreen-modal").is_none());
+    assert!(ed.cx.debug_bounds("diagram-zoom-in").is_none());
 }

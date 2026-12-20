@@ -9,6 +9,8 @@ mod engine;
 #[cfg(feature = "gpui")]
 mod card;
 #[cfg(feature = "gpui")]
+mod fullscreen;
+#[cfg(feature = "gpui")]
 mod host;
 #[cfg(feature = "gpui")]
 mod render;
