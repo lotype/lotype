@@ -41,11 +41,7 @@ pub fn run_visual_suite(cases: &[VisualCase]) {
         .any(|arg| arg == "--ignored" || arg == "--include-ignored")
         || env_truthy(RUN_VISUALS_ENV)
         || env_truthy(UPDATE_VISUALS_ENV);
-    let filters: Vec<&str> = args
-        .iter()
-        .filter(|arg| !arg.starts_with('-'))
-        .map(String::as_str)
-        .collect();
+    let filters = parse_filters(&args);
 
     let selected: Vec<&VisualCase> = cases
         .iter()
@@ -119,6 +115,31 @@ fn env_truthy(name: &str) -> bool {
             )
         })
         .unwrap_or(false)
+}
+
+/// Extracts positional test-name substring filters from `args`, skipping the
+/// value arguments of space-separated Cargo/libtest options like `--test-threads 1`.
+fn parse_filters(args: &[String]) -> Vec<&str> {
+    const VALUE_FLAGS: &[&str] = &[
+        "--test-threads",
+        "--skip",
+        "--color",
+        "--format",
+        "--logfile",
+        "-Z",
+    ];
+    let mut filters = Vec::new();
+    let mut iter = args.iter();
+    while let Some(arg) = iter.next() {
+        if VALUE_FLAGS.contains(&arg.as_str()) {
+            let _ = iter.next();
+            continue;
+        }
+        if !arg.starts_with('-') {
+            filters.push(arg.as_str());
+        }
+    }
+    filters
 }
 
 /// Theme appearance applied to the visual test surface.
@@ -347,5 +368,32 @@ impl VisualHarness {
     pub fn assert_snapshot(&mut self, name: &str, golden_dir: &Path, config: &CompareConfig) {
         let image = self.capture();
         assert_visual(name, &image, golden_dir, config);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_filters;
+
+    #[test]
+    fn parse_filters_skips_values_of_space_separated_libtest_flags() {
+        let args: Vec<String> = [
+            "--ignored",
+            "--test-threads",
+            "1",
+            "--color",
+            "always",
+            "--nocapture",
+        ]
+        .into_iter()
+        .map(String::from)
+        .collect();
+        assert!(parse_filters(&args).is_empty());
+
+        let with_filter: Vec<String> = ["--ignored", "--test-threads", "1", "diagrams", "--exact"]
+            .into_iter()
+            .map(String::from)
+            .collect();
+        assert_eq!(parse_filters(&with_filter), vec!["diagrams"]);
     }
 }
