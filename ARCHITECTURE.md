@@ -88,7 +88,9 @@ Planned and not yet workspace members:
 
 | Crate | Role | Milestone |
 | :--- | :--- | :--- |
-| `app` (binary) | Reference application that wires Tokio and GPUI together | 7 |
+| `lotype-workspace` | Headless `.lotypews/` bundle manager, Loro manifest, `page_link` wikilinks, SQLite WAL FTS5 & backlinks index, one-way `.md` mirror/import | 7a |
+| `lotype-export` | Lossless IR exporter built directly from `lotype-core::Document` with DOCX (`docx-rs`) and embedded Typst PDF (`pdf` feature) | 7a |
+| `lotype-app` (`lotype` binary) | Native GPUI desktop notes app wiring Tokio, OS secret store abstraction, OpenAI-compatible AI, and the workspace shell | 7a |
 
 All dependencies point towards `core`. `core` never depends on GPUI, Tokio or any OS API.
 
@@ -486,7 +488,7 @@ Current workspace membership in `Cargo.toml`:
 ```toml
 [workspace]
 resolver = "3"
-members = ["crates/ai", "crates/code", "crates/core", "crates/diagram", "crates/lotype", "crates/math", "crates/server", "crates/storage", "crates/ui"]
+members = ["crates/ai", "crates/app", "crates/code", "crates/core", "crates/diagram", "crates/export", "crates/lotype", "crates/math", "crates/server", "crates/storage", "crates/ui", "crates/workspace"]
 exclude = ["porting"]
 ```
 
@@ -507,7 +509,8 @@ The numbered roadmap tracks the first release. The implementation through 6c is 
 | 6a | ai headless: session, tools, partial streaming, private draft, replay on accept, and conflict checks | `MockProvider` and acceptance regression tests (CI) |
 | 6b | ui: inline writing prompt, selection suggestions, whole-document chat, read-only review, and AI cursor shared through presence | `EditorTestContext` + `MockProvider`; relay E2E for AI presence |
 | 6c | performance: what editing a large document costs, measured and held to limits; a run of blocks placed without reading its siblings; the relay's imports and exports off the runtime's threads; and what a client lacks sent in parts | `cargo bench -p lotype-core` against the limits below; E2E for a large document |
-| 7 | Reference app as a universal macOS binary: with it the client that connects an editor to the relay, wired with `lotype-storage`'s debounced auto-save and `lotype-ui`'s collaborator cursors and block/cell selections | Manual checklist |
+| 7a | Local desktop notes app (`lotype` single binary via `curl`, macOS first / Linux-ready): `.lotypews/` multi-workspace bundle, Loro manifest, wikilinks/backlinks, SQLite FTS5, built-in properties, Trash, one-way `.md` mirror/import, DOCX/PDF export (`lotype-export`), OpenAI-compatible AI + Keychain, and familiar shell shortcuts | Automated tests + manual checklist |
+| 7b | Realtime collaboration client (`lotype-client`, WebSocket to `lotype-server`) and collaboration UI (login, share page, peer cursors/selections) | Manual checklist |
 
 **Limits (milestone 6c).** In a release build, on the 2015 MacBook Pro (Core i7-5557U) these were measured on, at 5,000 paragraphs: a typed character within 1 ms (0.03 ms), and a command within 50 ms (Enter 24 ms, a paste of 20 blocks 46 ms); and 4,000 blocks of Markdown read into the middle of 16,000 within 250 ms (82 ms, where it took about a second). `crates/core/benches/large.rs` measures them. The limits are ours, set where the editor still answers at once; nothing measures a frame of the view yet, which milestone 7's checklist does by hand.
 
