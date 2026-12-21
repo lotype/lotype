@@ -1,0 +1,166 @@
+#!/bin/sh
+set -eu
+
+# Lotype single-binary installer (macOS first, Linux-ready).
+# Usage:
+#   curl -fsSL https://lotype.dev/install.sh | sh
+#   sh scripts/install.sh [--prefix DIR] [--no-app-bundle] [--from-file PATH]
+
+PREFIX="${HOME}/.local"
+CREATE_APP_BUNDLE=1
+FROM_FILE=""
+TMP_DIR=""
+SCRIPT_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
+REPO="${LOTYPE_REPO:-lotype/lotype}"
+VERSION="${LOTYPE_VERSION:-latest}"
+
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --prefix)
+      PREFIX="$2"
+      shift 2
+      ;;
+    --no-app-bundle)
+      CREATE_APP_BUNDLE=0
+      shift
+      ;;
+    --from-file)
+      FROM_FILE="$2"
+      shift 2
+      ;;
+    -h|--help)
+      echo "Usage: install.sh [--prefix DIR] [--no-app-bundle] [--from-file PATH]"
+      exit 0
+      ;;
+    *)
+      echo "Unknown option: $1" >&2
+      exit 1
+      ;;
+  esac
+done
+
+OS="$(uname -s)"
+ARCH="$(uname -m)"
+
+case "$OS" in
+  Darwin) TARGET_OS="apple-darwin" ;;
+  Linux)  TARGET_OS="unknown-linux-gnu" ;;
+  *)
+    echo "Unsupported OS: $OS" >&2
+    exit 1
+    ;;
+esac
+
+case "$ARCH" in
+  arm64|aarch64) TARGET_ARCH="aarch64" ;;
+  x86_64|amd64)  TARGET_ARCH="x86_64" ;;
+  *)
+    echo "Unsupported architecture: $ARCH" >&2
+    exit 1
+    ;;
+esac
+
+BIN_DIR="${PREFIX}/bin"
+BIN_PATH="${BIN_DIR}/lotype"
+mkdir -p "$BIN_DIR"
+
+if [ -n "$FROM_FILE" ]; then
+  if [ ! -f "$FROM_FILE" ]; then
+    echo "Binary file not found: $FROM_FILE" >&2
+    exit 1
+  fi
+  cp "$FROM_FILE" "$BIN_PATH"
+  chmod +x "$BIN_PATH"
+else
+  TARGET="${TARGET_ARCH}-${TARGET_OS}"
+  ARCHIVE="lotype-${TARGET}.tar.gz"
+  if [ "$VERSION" = "latest" ]; then
+    BASE_URL="https://github.com/${REPO}/releases/latest/download"
+  else
+    BASE_URL="https://github.com/${REPO}/releases/download/${VERSION}"
+  fi
+
+  TMP_DIR="$(mktemp -d)"
+  trap 'rm -rf "$TMP_DIR"' EXIT
+
+  echo "Downloading ${BASE_URL}/${ARCHIVE}..."
+  curl -fsSL "${BASE_URL}/${ARCHIVE}" -o "${TMP_DIR}/${ARCHIVE}"
+
+  if curl -fsSL "${BASE_URL}/${ARCHIVE}.sha256" -o "${TMP_DIR}/${ARCHIVE}.sha256" 2>/dev/null; then
+    echo "Verifying checksum..."
+    if command -v sha256sum >/dev/null 2>&1; then
+      (cd "$TMP_DIR" && sha256sum -c "${ARCHIVE}.sha256")
+    elif command -v shasum >/dev/null 2>&1; then
+      EXPECTED="$(awk '{print $1}' "${TMP_DIR}/${ARCHIVE}.sha256")"
+      ACTUAL="$(shasum -a 256 "${TMP_DIR}/${ARCHIVE}" | awk '{print $1}')"
+      if [ "$EXPECTED" != "$ACTUAL" ]; then
+        echo "Checksum mismatch!" >&2
+        exit 1
+      fi
+    fi
+  fi
+
+  tar -xzf "${TMP_DIR}/${ARCHIVE}" -C "$TMP_DIR"
+  cp "${TMP_DIR}/lotype" "$BIN_PATH"
+  chmod +x "$BIN_PATH"
+fi
+
+echo "Installed lotype binary to ${BIN_PATH}"
+
+if [ "$OS" = "Darwin" ] && [ "$CREATE_APP_BUNDLE" -eq 1 ]; then
+  if [ -w "/Applications" ]; then
+    APP_DIR="/Applications/Lotype.app"
+  else
+    APP_DIR="${HOME}/Applications/Lotype.app"
+  fi
+  mkdir -p "${APP_DIR}/Contents/MacOS" "${APP_DIR}/Contents/Resources"
+  ICON_SRC=""
+  if [ -n "$TMP_DIR" ] && [ -f "${TMP_DIR}/Lotype.icns" ]; then
+    ICON_SRC="${TMP_DIR}/Lotype.icns"
+  elif [ -f "${SCRIPT_DIR}/../crates/app/assets/Lotype.icns" ]; then
+    ICON_SRC="${SCRIPT_DIR}/../crates/app/assets/Lotype.icns"
+  fi
+  ICON_PLIST=""
+  if [ -n "$ICON_SRC" ]; then
+    cp "$ICON_SRC" "${APP_DIR}/Contents/Resources/Lotype.icns"
+    ICON_PLIST="  <key>CFBundleIconFile</key>
+  <string>Lotype</string>"
+  fi
+  cat > "${APP_DIR}/Contents/Info.plist" <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleExecutable</key>
+  <string>lotype-launcher</string>
+  <key>CFBundleIdentifier</key>
+  <string>dev.lotype.desktop</string>
+  <key>CFBundleName</key>
+  <string>Lotype</string>
+  <key>CFBundleDisplayName</key>
+  <string>Lotype</string>
+  <key>CFBundlePackageType</key>
+  <string>APPL</string>
+  <key>CFBundleShortVersionString</key>
+  <string>0.1.0</string>
+${ICON_PLIST}
+  <key>NSHighResolutionCapable</key>
+  <true/>
+</dict>
+</plist>
+EOF
+  cat > "${APP_DIR}/Contents/MacOS/lotype-launcher" <<EOF
+#!/bin/sh
+exec "${BIN_PATH}" "\$@"
+EOF
+  chmod +x "${APP_DIR}/Contents/MacOS/lotype-launcher"
+  touch "$APP_DIR"
+  echo "Created optional macOS app wrapper at ${APP_DIR}"
+fi
+
+case ":${PATH}:" in
+  *":${BIN_DIR}:"*) ;;
+  *)
+    echo "Note: add ${BIN_DIR} to your PATH to run 'lotype' from the terminal."
+    ;;
+esac

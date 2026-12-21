@@ -1,0 +1,44 @@
+[package]
+name = "lotype-app"
+description = "Native GPUI desktop notes application built on the Lotype SDK."
+version.workspace = true
+edition.workspace = true
+# GPUI needs a newer compiler than the headless crates.
+rust-version = "1.98"
+license.workspace = true
+homepage.workspace = true
+documentation.workspace = true
+repository.workspace = true
+keywords.workspace = true
+categories.workspace = true
+readme = "README.md"
+
+[[bin]]
+name = "lotype"
+path = "src/main.rs"
+
+[dependencies]
+async-channel = "2"
+dirs = "6"
+futures-core = "0.3"
+futures-util = { version = "0.3.34", default-features = false }
+gpui.workspace = true
+gpui-component.workspace = true
+gpui_platform = { workspace = true, features = ["font-kit", "runtime_shaders"] }
+keyring = { version = "3", features = ["apple-native", "sync-secret-service", "crypto-rust"] }
+lotype-ai.workspace = true
+lotype-code = { workspace = true, features = ["gpui"] }
+lotype-core.workspace = true
+lotype-diagram = { workspace = true, features = ["gpui"] }
+lotype-export = { workspace = true, features = ["pdf"] }
+lotype-math = { workspace = true, features = ["gpui"] }
+lotype-storage = { workspace = true, features = ["sqlite", "autosave"] }
+lotype-ui.workspace = true
+lotype-workspace.workspace = true
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "stream"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1.0.154"
+tokio = { workspace = true, features = ["fs", "rt-multi-thread", "sync", "time"] }
+
+[dev-dependencies]
+tempfile = "3"
