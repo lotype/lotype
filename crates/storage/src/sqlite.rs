@@ -16,7 +16,17 @@ impl SqliteStore {
     /// Opens the database at `path`, and makes it when there is none.
     /// `":memory:"` is one that goes with the store.
     pub fn open(path: impl AsRef<Path>) -> Result<Self, StoreError> {
+        let path = path.as_ref();
         let db = Connection::open(path)?;
+        if path != Path::new(":memory:") {
+            // WAL lets a workspace open a second read/index connection on the
+            // same database file without blocking writers.
+            db.execute_batch(
+                "PRAGMA journal_mode = WAL;
+                 PRAGMA busy_timeout = 5000;
+                 PRAGMA synchronous = NORMAL;",
+            )?;
+        }
         db.execute_batch(
             "CREATE TABLE IF NOT EXISTS lotype_updates (
                 id INTEGER PRIMARY KEY,
