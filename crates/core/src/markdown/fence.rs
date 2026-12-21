@@ -15,8 +15,12 @@ use super::write::{inline, line_start, longest_run};
 use crate::{BlockId, Content, Document, Role, Schema, Span, Value, attr};
 
 impl Document {
-    /// `block` as the fence its type is written as, where it is.
-    pub(super) fn fence(&self, block: BlockId) -> Option<String> {
+    /// `block` as the fence its type is written as, with custom atom Markdown overrides.
+    pub(super) fn fence_with(
+        &self,
+        block: BlockId,
+        atom_override: &dyn Fn(&crate::Atom) -> Option<String>,
+    ) -> Option<String> {
         let spec = self.spec(block).ok()?;
         let mut info = spec.fence()?.to_owned();
         for key in spec.markdown_attrs() {
@@ -30,7 +34,7 @@ impl Document {
             (_, Role::Code) => self.plain_text(block).ok()?,
             // No line of it may read as a heading, a list item or a quote.
             _ => {
-                let text = inline(&self.spans(block).ok()?, self.schema());
+                let text = inline(&self.spans(block).ok()?, self.schema(), atom_override);
                 let lines: Vec<_> = text.split('\n').map(line_start).collect();
                 lines.join("\n")
             }

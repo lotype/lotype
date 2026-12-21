@@ -2,7 +2,7 @@ mod math;
 mod text;
 
 use super::{FILE_TITLE, PAGE_BREAK, UNNAMED_FILE_TITLE};
-use crate::{BlockId, Document, MAX_HEADING_LEVEL, Value, attr, block};
+use crate::{Atom, BlockId, Document, MAX_HEADING_LEVEL, Value, attr, block};
 use math::is_display_math_markdown_safe;
 use text::{address, escape};
 
@@ -24,13 +24,22 @@ impl Document {
     /// one whose text is its first paragraph are not kept either.
     /// A file is a link with a title that Lotype uses to restore its block type.
     pub fn to_markdown(&self) -> String {
+        self.to_markdown_with(|_| None)
+    }
+
+    /// Exports the document as Markdown like [`Self::to_markdown`], letting
+    /// `atom_override` supply verbatim Markdown for inline atoms (for example
+    /// resolving dynamic `[[Title]]` wikilinks without mutating the document).
+    /// Returning `Some("")` omits the atom; returning `None` falls back to the
+    /// schema's default serialization.
+    pub fn to_markdown_with(&self, atom_override: impl Fn(&Atom) -> Option<String>) -> String {
         let mut out = String::new();
         let mut stack = self.items(None, "");
         stack.reverse();
         // The block that follows a marker written on a line of its own.
         let mut under = None;
         while let Some((block, gap, first, rest)) = stack.pop() {
-            let body = self.body(block).unwrap_or_default();
+            let body = self.body_with(block, &atom_override).unwrap_or_default();
             let mut children = self.items(Some(block), &rest);
             let marker = first != rest;
             // A task's box is only read as one when it ends its line or text
@@ -130,6 +139,15 @@ impl Document {
 
     /// The lines of a block itself, without what is nested in it.
     fn body(&self, block: BlockId) -> Option<String> {
+        self.body_with(block, &|_| None)
+    }
+
+    /// The lines of a block itself, applying `atom_override` to inline atoms.
+    fn body_with(
+        &self,
+        block: BlockId,
+        atom_override: &dyn Fn(&Atom) -> Option<String>,
+    ) -> Option<String> {
         let block_type = self.block_type(block).ok()?;
         let attr = |key| match self.attr(block, key) {
             Ok(Some(Value::Str(text))) => text.replace(['\n', '\r'], " "),
@@ -166,7 +184,9 @@ impl Document {
                         let cell = self.cell(*row, *column);
                         let spans = cell.and_then(|cell| self.spans(cell)).unwrap_or_default();
                         // A cell is one line, and an unescaped bar ends it even in code.
-                        escape_table_pipes(&inline(&spans, self.schema()).replace("\\\n", " "))
+                        escape_table_pipes(
+                            &inline(&spans, self.schema(), atom_override).replace("\\\n", " "),
+                        )
                     });
                     format!("| {} |", cells.collect::<Vec<_>>().join(" | "))
                 };
@@ -181,8 +201,8 @@ impl Document {
                     Ok(Some(Value::Int(level))) => level.clamp(1, MAX_HEADING_LEVEL) as usize,
                     _ => 1,
                 };
-                let mut title =
-                    inline(&self.spans(block).ok()?, self.schema()).replace("\\\n", " ");
+                let mut title = inline(&self.spans(block).ok()?, self.schema(), atom_override)
+                    .replace("\\\n", " ");
                 // Signs at the end of a heading would read as part of its frame.
                 if let Some(last) = title.rfind('#').filter(|at| at + 1 == title.len()) {
                     title.insert(last, '\\');
@@ -202,12 +222,12 @@ impl Document {
                         return Some(format!("$$\n{tex}\n$$"));
                     }
                 }
-                match self.fence(block) {
+                match self.fence_with(block, atom_override) {
                     Some(fence) => fence,
                     None => {
                         // A block of a type unknown here still has its text.
                         let lines = match self.spans(block) {
-                            Ok(spans) => inline(&spans, self.schema()),
+                            Ok(spans) => inline(&spans, self.schema(), atom_override),
                             Err(_) => escape(self.raw_text(block).ok()?.to_string().trim()),
                         };
                         let lines: Vec<_> = lines.split('\n').map(line_start).collect();
@@ -245,4 +265,41 @@ fn escape_table_pipes(text: &str) -> String {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+
+    use crate::{Atom, Document, InlineSpec, Schema, Span, Value, block};
+
+    #[test]
+    fn to_markdown_with_writes_verbatim_atom_override() {
+        let schema = Schema::builtin().inline(InlineSpec::new("page_link", |atom| {
+            match atom.attrs.get("title") {
+                Some(Value::Str(title)) => format!("[[{title}]]"),
+                _ => String::new(),
+            }
+        }));
+        let mut doc = Document::new(schema);
+        let p = doc.insert_block(None, 0, block::PARAGRAPH).unwrap();
+        doc.insert_text(p, 0, "See ").unwrap();
+        let atom = Atom::new("page_link")
+            .attr("page_id", "p-1")
+            .attr("title", "Old Title");
+        doc.insert_spans(p, 4, &[Span::atom(atom, BTreeMap::new())])
+            .unwrap();
+
+        let md = doc.to_markdown_with(|atom| {
+            if atom.name == "page_link" {
+                Some("[[New Title]]".to_owned())
+            } else {
+                None
+            }
+        });
+        assert_eq!(md, "See [[New Title]]\n");
+
+        // Returning None falls back to schema's default text (escaped as normal text).
+        assert_eq!(doc.to_markdown(), "See \\[\\[Old Title\\]\\]\n");
+    }
 }

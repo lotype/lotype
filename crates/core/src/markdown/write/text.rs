@@ -1,7 +1,7 @@
 //! Rich text and inline signs as Markdown.
 
 use super::math::is_inline_math_markdown_safe;
-use crate::{Schema, Span, Value};
+use crate::{Atom, Schema, Span, Value};
 
 pub(crate) fn longest_run(text: &str, of: char) -> usize {
     let runs = text.split(|c| c != of);
@@ -15,7 +15,11 @@ struct Open {
 }
 
 /// Rich text as Markdown. A line break in it is a hard break.
-pub(crate) fn inline(spans: &[Span], schema: &Schema) -> String {
+pub(crate) fn inline(
+    spans: &[Span],
+    schema: &Schema,
+    atom_override: &dyn Fn(&Atom) -> Option<String>,
+) -> String {
     let mut out = String::new();
     let mut open: Vec<Open> = Vec::new();
     // Space between two spans goes outside the marks that end or start there.
@@ -39,7 +43,12 @@ pub(crate) fn inline(spans: &[Span], schema: &Schema) -> String {
         .map(|(spec, attr)| (spec.name(), attr));
     for span in spans {
         let (owned, verbatim_math) = if let Some(atom) = &span.atom {
-            if let Some((name, attr)) = inline_math
+            if let Some(custom) = atom_override(atom) {
+                if custom.is_empty() {
+                    continue;
+                }
+                (Some(custom), true)
+            } else if let Some((name, attr)) = inline_math
                 && atom.name == name
                 && let Some(Value::Str(tex)) = atom.attrs.get(attr)
                 && is_inline_math_markdown_safe(tex)
