@@ -23,6 +23,7 @@ mod slash;
 mod table;
 mod toolbar;
 mod toolbar_menus;
+mod trigger;
 mod visible;
 
 pub(crate) use ai_controls::{Act, send, status, tier};
@@ -31,6 +32,7 @@ pub use alert::{AlertLook, Shade};
 pub use collab::PeerHighlight;
 pub use media::MediaSource;
 pub use render::{AtomContent, RenderedAtom};
+pub use trigger::{InlineTriggerItem, InlineTriggerQuery};
 
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
@@ -110,6 +112,7 @@ pub struct EditorView {
     atom_views: HashMap<String, AtomView>,
     block_views: HashMap<String, BlockView>,
     text_decorators: HashMap<String, TextDecorator>,
+    header_view: Option<render::HeaderView>,
     toolbar_filters: Vec<ToolbarFilter>,
     /// Toggle list items whose children are hidden.
     closed: HashSet<BlockId>,
@@ -123,6 +126,7 @@ pub struct EditorView {
     slash_items: Vec<SlashItem>,
     entry_icons: HashMap<String, Arc<[u8]>>,
     slash: slash::SlashMenu,
+    triggers: trigger::TriggerState,
     toolbar: toolbar::Toolbar,
     links: link::Links,
     media: media::Media,
@@ -176,6 +180,7 @@ impl EditorView {
             atom_views: HashMap::new(),
             block_views: HashMap::new(),
             text_decorators: HashMap::new(),
+            header_view: None,
             toolbar_filters: Vec::new(),
             closed: HashSet::new(),
             scroll: ScrollHandle::new(),
@@ -185,6 +190,7 @@ impl EditorView {
             slash_items: default_slash_items(),
             entry_icons: HashMap::new(),
             slash: slash::SlashMenu::default(),
+            triggers: trigger::TriggerState::default(),
             toolbar: toolbar::Toolbar::default(),
             links: link::Links::default(),
             media: media::Media::default(),
@@ -386,6 +392,7 @@ impl Render for EditorView {
         // The frame's cost, up to the caret's paint, decides the blinking.
         self.blink.started.set(Some(std::time::Instant::now()));
         self.place_slash_menu();
+        self.place_trigger_menu();
         self.place_toolbar();
         self.place_side_menu();
         self.place_links();
@@ -441,6 +448,9 @@ impl Render for EditorView {
         let plan = self.plan_rows(&candidates, ai_after, writing_row, window);
         let mut ai_bar = self.ai_bar(self.ai.reveal_write.get(), cx);
         let (mut rows, mut blocks, mut items) = (Vec::new(), Vec::new(), Vec::new());
+        if let Some(header) = self.header_element(window, cx) {
+            rows.push(header);
+        }
         let mut space = Pixels::ZERO;
         let spacer = |height| div().h(height).w_full().flex_none().into_any_element();
         for (row, plan) in all.iter().zip(plan) {
@@ -563,6 +573,7 @@ impl Render for EditorView {
             .when(self.ai.session.is_none(), |editor| {
                 editor
                     .children(self.slash_menu(window, cx))
+                    .children(self.trigger_menu(window, cx))
                     .children(self.toolbar(window, cx))
                     .children(self.link_field(window, cx))
                     .children(self.link_toolbar(window, cx))

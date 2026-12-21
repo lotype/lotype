@@ -2,15 +2,20 @@
 //! by their views, and text being composed underlined in place.
 
 use std::ops::Range;
+use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, Context, Div, Entity, FontWeight, InteractiveElement, IntoElement,
-    ParentElement, Pixels, Styled, TextStyle, UnderlineStyle, Window, div, px, rems,
+    AnyElement, App, Context, CursorStyle, Div, Entity, FontWeight, InteractiveElement,
+    IntoElement, MouseButton, ParentElement, Pixels, Styled, TextStyle, UnderlineStyle, Window,
+    div, px, rems,
 };
 use gpui_component::ActiveTheme;
 use lotype_core::{Align, Atom, BlockId, Content, Document, Role, Selection, Span, block};
 
 use super::EditorView;
+
+/// Renders an optional header above the document blocks inside the scroll canvas.
+pub(super) type HeaderView = Rc<dyn Fn(&mut Window, &mut App) -> AnyElement>;
 
 /// Context passed to an interactive inline atom view.
 pub struct AtomContent<'a> {
@@ -91,6 +96,36 @@ pub(super) fn empty_document(has_ai: bool, cx: &App) -> AnyElement {
 }
 
 impl EditorView {
+    /// Sets an optional header element rendered at the top of the scrollable
+    /// editor canvas so it scrolls naturally with the document blocks.
+    ///
+    /// Clicks inside the header do not move the editor caret or start selection.
+    pub fn with_header(
+        mut self,
+        render: impl Fn(&mut Window, &mut App) -> AnyElement + 'static,
+    ) -> Self {
+        self.header_view = Some(Rc::new(render));
+        self
+    }
+
+    pub(super) fn header_element(
+        &self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let header = self.header_view.as_ref()?;
+        let content = header(window, cx);
+        Some(
+            div()
+                .flex_none()
+                .w_full()
+                .cursor(CursorStyle::Arrow)
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .child(content)
+                .into_any_element(),
+        )
+    }
+
     pub(super) fn block_text(
         &mut self,
         block: BlockId,

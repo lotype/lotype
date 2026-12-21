@@ -16,6 +16,8 @@ use super::canvas::{self, Row};
 
 #[derive(Default)]
 pub(crate) struct Heights {
+    /// Measured height of the optional scrollable header at child index `0`.
+    header_height: Pixels,
     /// How tall each row was when last laid out.
     known: HashMap<BlockId, Pixels>,
     /// The rows the last frame laid out, whose heights it measured.
@@ -155,6 +157,14 @@ impl EditorView {
             self.heights.known.clear();
             self.heights.width = Some(view.size.width);
         }
+        self.heights.header_height = if self.header_view.is_some() {
+            self.scroll
+                .bounds_for_item(0)
+                .map(|bounds| bounds.size.height)
+                .unwrap_or(Pixels::ZERO)
+        } else {
+            Pixels::ZERO
+        };
         let attached_bar = self.ai.bar_after.zip(self.ai.bar_height.get());
         // The scroll handle has the rows where they are before scrolling.
         let top = view.top() - self.scroll.offset().y;
@@ -263,7 +273,7 @@ impl EditorView {
             if previous == Some(anchor) && ai_after != Some(anchor) {
                 below = below.max(-block_height(at));
             }
-            let y: Pixels = (0..at).map(height).sum();
+            let y: Pixels = self.heights.header_height + (0..at).map(height).sum();
             let wanted = (y - below).max(Pixels::ZERO);
             if wanted != top {
                 let mut offset = self.scroll.offset();
@@ -275,7 +285,7 @@ impl EditorView {
         let (from, to) = (top - view, top + view * 2.);
         let wanted = self.selection_rows(rows);
         let editing_media = self.media_form_block();
-        let (mut y, mut unknown) = (Pixels::ZERO, false);
+        let (mut y, mut unknown) = (self.heights.header_height, false);
         let mut plan = Vec::with_capacity(rows.len());
         for (at, block) in rows.iter().enumerate() {
             let tall = height(at);
