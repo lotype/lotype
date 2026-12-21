@@ -10,6 +10,22 @@ targets = [
 
 [advisories]
 unmaintained = "workspace"
+ignore = [
+    # Transitive via typst 0.15.1 -> hayagriva -> citationberg (quick-xml 0.38.4).
+    # Lotype does not parse untrusted external CSL/bibliography XML files.
+    "RUSTSEC-2026-0194",
+    "RUSTSEC-2026-0195",
+    # Transitive via docx-rs 0.4.22 (pins zip ^8.6.0). All affect archive
+    # extraction/AES/legacy decoders; lotype-export only writes .docx files.
+    "RUSTSEC-2026-0367",
+    "RUSTSEC-2026-0368",
+    "RUSTSEC-2026-0369",
+    "RUSTSEC-2026-0429",
+    "RUSTSEC-2026-0545",
+    "RUSTSEC-2026-0546",
+    "RUSTSEC-2026-0547",
+    "RUSTSEC-2026-0548",
+]
 
 [licenses]
 # Permissive licenses, plus MPL-2.0, which stays within its own files.
@@ -17,10 +33,12 @@ unmaintained = "workspace"
 allow = [
     "0BSD",
     "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
     "BSD-2-Clause",
     "BSD-3-Clause",
     "BSL-1.0",
     "CC0-1.0",
+    "CDLA-Permissive-2.0",
     "ISC",
     "MIT",
     "MPL-2.0",
