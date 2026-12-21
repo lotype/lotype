@@ -11,6 +11,9 @@ repository.workspace = true
 keywords.workspace = true
 categories.workspace = true
 
+[package.metadata.docs.rs]
+all-features = true
+
 [dependencies]
 lotype-core.workspace = true
 rusqlite = { version = "0.43.0", features = ["bundled"], optional = true }

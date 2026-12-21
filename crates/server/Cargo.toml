@@ -11,6 +11,9 @@ repository.workspace = true
 keywords.workspace = true
 categories.workspace = true
 
+[package.metadata.docs.rs]
+all-features = true
+
 [dependencies]
 axum = { version = "0.8.9", default-features = false, features = ["ws"] }
 lotype-core.workspace = true

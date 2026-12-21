@@ -11,6 +11,9 @@ repository.workspace = true
 keywords.workspace = true
 categories.workspace = true
 
+[package.metadata.docs.rs]
+features = ["ai", "autosave", "code", "diagram", "math", "server", "sqlite", "storage", "test-support", "ui"]
+
 [dependencies]
 lotype-ai = { workspace = true, optional = true }
 lotype-code = { workspace = true, optional = true }

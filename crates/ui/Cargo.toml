@@ -13,6 +13,9 @@ keywords.workspace = true
 categories.workspace = true
 exclude = ["tests/visual_refs/"]
 
+[package.metadata.docs.rs]
+all-features = true
+
 [dependencies]
 gpui.workspace = true
 gpui-component.workspace = true

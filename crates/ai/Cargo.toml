@@ -11,6 +11,9 @@ repository.workspace = true
 keywords.workspace = true
 categories.workspace = true
 
+[package.metadata.docs.rs]
+all-features = true
+
 [dependencies]
 futures-core = { version = "0.3.34", default-features = false, features = ["alloc"] }
 lotype-core.workspace = true
