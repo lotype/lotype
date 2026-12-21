@@ -32,7 +32,7 @@ pub(crate) struct SymbolInfo {
     pub(crate) docs: Option<String>,
 }
 
-/// Fast in-memory [`CodeAnalyzer`] enabled by default on [`CodeBlocks`](crate::CodeBlocks).
+/// Fast in-memory [`CodeAnalyzer`] enabled by default on `CodeBlocks`.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct BuiltInAnalyzer;
 

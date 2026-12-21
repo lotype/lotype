@@ -238,10 +238,11 @@ impl Editor {
     }
 
     /// Inserts `text` as a fenced block when it is a single Markdown fenced
-    /// block whose tag is registered with [`BlockSpec::written_as_fence`],
-    /// returning `true` when handled. Supports both text carets/ranges and
-    /// whole-block selections (`Selection::Blocks`); inside a code block or
-    /// table cell, returns `false` so callers fall back to [`Self::paste_text`].
+    /// block whose tag is registered with
+    /// [`crate::BlockSpec::written_as_fence`], returning `true` when handled.
+    /// Supports both text carets/ranges and whole-block selections
+    /// (`Selection::Blocks`); inside a code block or table cell, returns
+    /// `false` so callers fall back to [`Self::paste_text`].
     pub fn paste_fenced(&mut self, text: &str) -> Result<bool> {
         if !is_single_fenced_block(self.doc.schema(), text) {
             return Ok(false);
