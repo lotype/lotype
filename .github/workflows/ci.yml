@@ -17,10 +17,10 @@ jobs:
       - run: rustup toolchain install
       - run: rustc --version
       - run: cargo fmt --all --check
-      # lotype-ui needs macOS to run its tests; it is checked locally.
-      - run: cargo clippy --workspace --exclude lotype-ui --all-targets -- -D warnings
-      - run: cargo test --workspace --exclude lotype-ui
-      - run: cargo doc --workspace --exclude lotype-ui --no-deps
+      # lotype-ui and lotype-app need macOS/GPUI to run their tests; checked locally.
+      - run: cargo clippy --workspace --exclude lotype-ui --exclude lotype-app --all-targets -- -D warnings
+      - run: cargo test --workspace --exclude lotype-ui --exclude lotype-app
+      - run: cargo doc --workspace --exclude lotype-ui --exclude lotype-app --no-deps
         env:
           RUSTDOCFLAGS: -D warnings
       - name: Max 600 lines per Rust file
@@ -52,5 +52,5 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - run: rustup toolchain install 1.90 --profile minimal
-      # lotype-ui declares its own, newer rust-version, as GPUI needs it.
-      - run: cargo +1.90 check --workspace --exclude lotype-ui
+      # lotype-ui/lotype-app (GPUI 1.98+) and lotype-export (Typst 1.92+) declare newer rust-versions.
+      - run: cargo +1.90 check --workspace --exclude lotype-ui --exclude lotype-app --exclude lotype-export
