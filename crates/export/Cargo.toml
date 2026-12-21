@@ -1,0 +1,33 @@
+[package]
+name = "lotype-export"
+description = "Lossless IR-based DOCX and PDF export for lotype documents (with native Mermaid & LaTeX SVG rendering)."
+version.workspace = true
+edition.workspace = true
+# Typst 0.15 requires Rust 1.92+.
+rust-version = "1.92"
+license.workspace = true
+homepage.workspace = true
+documentation.workspace = true
+repository.workspace = true
+keywords.workspace = true
+categories.workspace = true
+readme = "README.md"
+
+[dependencies]
+docx-rs = "0.4"
+lotype-core.workspace = true
+lotype-diagram.workspace = true
+lotype-math.workspace = true
+serde = { version = "1", features = ["derive"] }
+typst = { version = "=0.15.1", optional = true }
+typst-kit = { version = "=0.15.1", default-features = false, features = ["scan-fonts"], optional = true }
+typst-layout = { version = "=0.15.1", optional = true }
+typst-pdf = { version = "=0.15.1", optional = true }
+
+[features]
+default = ["pdf"]
+# Embedded Typst PDF export using system fonts (plus minimal fallback).
+pdf = ["dep:typst", "dep:typst-kit", "dep:typst-layout", "dep:typst-pdf"]
+
+[dev-dependencies]
+zip = { version = "8", default-features = false, features = ["deflate"] }
