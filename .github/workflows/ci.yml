@@ -20,6 +20,9 @@ jobs:
       # lotype-ui needs macOS to run its tests; it is checked locally.
       - run: cargo clippy --workspace --exclude lotype-ui --all-targets -- -D warnings
       - run: cargo test --workspace --exclude lotype-ui
+      - run: cargo doc --workspace --exclude lotype-ui --no-deps
+        env:
+          RUSTDOCFLAGS: -D warnings
       - name: Max 600 lines per Rust file
         run: find crates -name '*.rs' -exec wc -l {} + | awk '$2 != "total" && $1 > 600 { print; bad = 1 } END { exit bad }'
 
