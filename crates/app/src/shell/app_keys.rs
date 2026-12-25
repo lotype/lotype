@@ -99,6 +99,11 @@ impl AppWindow {
                 cx.notify();
                 true
             }
+            // GPUI on macOS may report `⌘⇧\` as shifted `|` without `mods.shift`.
+            ("\\", true, false) | ("|", _, false) => {
+                self.toggle_focus_mode(cx);
+                true
+            }
             _ => false,
         };
         if handled {
@@ -124,10 +129,6 @@ impl AppWindow {
         let key = event.keystroke.key.as_str();
 
         let handled = match (key, mods.shift, mods.alt) {
-            ("\\", true, false) => {
-                self.toggle_focus_mode(cx);
-                true
-            }
             ("b", false, true) => {
                 self.inspector_visible = !self.inspector_visible;
                 self.focus_mode = false;
