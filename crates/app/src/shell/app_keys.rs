@@ -31,7 +31,7 @@ impl AppWindow {
                 || self.export_dialog.open
                 || self.settings_dialog.open
                 || self.vault_menu_open
-                || self.emoji_picker_open
+                || self.emoji_picker.open
                 || self.page_menu.is_some()
                 || self.renaming_page.is_some())
         {
@@ -39,7 +39,7 @@ impl AppWindow {
             self.export_dialog.open = false;
             self.settings_dialog.open = false;
             self.vault_menu_open = false;
-            self.emoji_picker_open = false;
+            self.emoji_picker.open = false;
             self.page_menu = None;
             if self.renaming_page.take().is_some() {
                 self.syncing_inputs = true;

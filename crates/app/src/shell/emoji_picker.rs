@@ -1,5 +1,7 @@
-//! Built-in emoji picker and `:shortcode:` resolver for page icons in Properties.
+//! Full Unicode emoji picker (via `emojis`) with category tabs and
+//! `:shortcode:` search/resolution for page icons in Properties.
 
+use emojis::{Emoji, Group};
 use gpui::{AnyElement, Context, MouseButton, SharedString, div, prelude::*, px};
 use gpui_component::input::Input;
 use gpui_component::{ActiveTheme, Sizable, h_flex, v_flex};
@@ -7,216 +9,89 @@ use gpui_component::{ActiveTheme, Sizable, h_flex, v_flex};
 use super::AppWindow;
 use crate::icons::{self, icon};
 
-/// One selectable emoji: `(glyph, shortcode, space_separated_keywords)`.
-pub type EmojiEntry = (&'static str, &'static str, &'static str);
+/// Maximum search matches displayed at once so filtering stays instant.
+const MAX_SEARCH_RESULTS: usize = 120;
 
-const EMOJIS: &[EmojiEntry] = &[
-    // Smileys & reactions
-    ("😀", "grinning", "happy face smile"),
-    ("😄", "smile", "happy grinning joy face"),
-    ("😁", "grin", "happy teeth face"),
-    ("😂", "joy", "laugh lol tears funny"),
-    ("🤣", "rofl", "laugh funny tears"),
-    ("😊", "blush", "warm happy smile"),
-    ("😉", "wink", "flirt play smile"),
-    ("😍", "heart_eyes", "love crush adore"),
-    ("🥰", "smiling_hearts", "love adore warm"),
-    ("😎", "sunglasses", "cool awesome"),
-    ("🤓", "nerd", "glasses smart study"),
-    ("🤔", "thinking", "hmm wonder idea question"),
-    ("🧐", "monocle", "inspect review analyze"),
-    ("🤩", "star_struck", "wow excited amazed"),
-    ("🥳", "partying", "party celebrate birthday"),
-    ("😇", "innocent", "angel halo good"),
-    ("😴", "sleeping", "sleep tired zzz"),
-    ("🤯", "mind_blown", "wow explode genius"),
-    ("😅", "sweat_smile", "relief nervous"),
-    ("😭", "sob", "cry sad tears"),
-    ("👍", "thumbsup", "like ok yes approve +1"),
-    ("👎", "thumbsdown", "dislike no -1"),
-    ("👏", "clap", "applause bravo congrats"),
-    ("🙌", "raised_hands", "hooray celebrate praise"),
-    ("🙏", "pray", "thanks please gratitude"),
-    ("👋", "wave", "hello hi bye welcome"),
-    ("💪", "muscle", "strong gym power"),
-    ("🤝", "handshake", "deal agree partner"),
-    ("👀", "eyes", "look watch see review"),
-    ("❤️", "heart", "love red favorite"),
-    ("🧡", "orange_heart", "love orange warm"),
-    ("💙", "blue_heart", "love blue calm"),
-    ("💚", "green_heart", "love green nature"),
-    ("💜", "purple_heart", "love purple"),
-    ("💯", "100", "perfect score hundred"),
-    // Highlights & energy
-    ("🔥", "fire", "hot flame lit trending"),
-    ("✨", "sparkles", "magic new shine clean ai"),
-    ("⭐", "star", "favorite best highlight"),
-    ("🌟", "glowing_star", "shine featured"),
-    ("💡", "bulb", "idea tip light brainstorm"),
-    ("⚡", "zap", "fast lightning energy power"),
-    ("🚀", "rocket", "launch ship deploy fast"),
-    ("🎉", "tada", "party celebrate congrats"),
-    ("🎊", "confetti", "party celebrate"),
-    ("🎯", "target", "goal focus okr aim"),
-    ("🏆", "trophy", "win award achievement"),
-    ("🥇", "medal", "first gold winner"),
-    ("👑", "crown", "king queen top best"),
-    ("💎", "gem", "diamond crystal valuable"),
-    ("🧠", "brain", "think smart mind knowledge ai"),
-    // Docs, notes & work
-    ("📝", "memo", "note write doc edit"),
-    ("📄", "page", "document file text"),
-    ("📃", "page_curl", "doc paper draft"),
-    ("📑", "bookmark_tabs", "index tabs reference"),
-    ("📓", "notebook", "journal diary notes"),
-    ("📒", "ledger", "notes yellow log"),
-    ("📔", "notebook_cover", "journal diary"),
-    ("📕", "book", "read red guide manual"),
-    ("📗", "green_book", "read guide"),
-    ("📘", "blue_book", "read docs manual"),
-    ("📚", "books", "library study learn wiki"),
-    ("📖", "open_book", "read story handbook"),
-    ("🔖", "bookmark", "save mark tag"),
-    ("📁", "folder", "directory files project"),
-    ("📂", "open_folder", "directory files"),
-    ("🗂️", "card_dividers", "organize archive index"),
-    ("📋", "clipboard", "checklist plan tasks"),
-    ("📌", "pushpin", "pin important sticky"),
-    ("📎", "paperclip", "attach link file"),
-    ("✏️", "pencil", "edit write draft"),
-    ("🖊️", "pen", "write sign author"),
-    ("📊", "bar_chart", "chart analytics stats data"),
-    ("📈", "chart_up", "growth metrics report"),
-    ("📉", "chart_down", "decline metrics"),
-    ("📅", "calendar", "date schedule plan event"),
-    ("🗓️", "spiral_calendar", "schedule roadmap"),
-    ("⏰", "alarm", "time reminder deadline"),
-    ("⏱️", "stopwatch", "timer sprint speed"),
-    ("⏳", "hourglass", "wait pending time"),
-    ("🧭", "compass", "explore guide direction"),
-    ("🗺️", "map", "roadmap plan overview"),
-    ("🔍", "search", "find zoom lookup magnifier"),
-    ("🏷️", "label", "tag category price"),
-    ("🔗", "link", "url reference chain"),
-    ("🚩", "flag", "milestone mark report"),
-    ("📣", "megaphone", "announce news release"),
-    ("🔔", "bell", "notify alert reminder"),
-    ("📥", "inbox", "incoming email queue"),
-    ("✉️", "mail", "email message letter"),
-    ("💬", "speech", "chat comment talk"),
-    ("🔒", "lock", "private secure auth"),
-    ("🔓", "unlock", "open public"),
-    ("🔑", "key", "secret token access password"),
-    ("🛡️", "shield", "security safe guard"),
-    ("⚙️", "gear", "settings config system"),
-    ("🔧", "wrench", "tool fix maintain"),
-    ("🔨", "hammer", "build craft make"),
-    ("🧰", "toolbox", "tools kit utils"),
-    ("📦", "package", "box release ship crate"),
-    ("🧪", "test_tube", "experiment lab test"),
-    ("🔬", "microscope", "research science inspect"),
-    // Tech & dev
-    ("💻", "laptop", "code dev computer tech"),
-    ("🖥️", "desktop", "computer screen monitor"),
-    ("⌨️", "keyboard", "type shortcut input"),
-    ("🐛", "bug", "issue error fix debug"),
-    ("🤖", "robot", "ai bot automation agent"),
-    ("🌐", "globe", "web world internet global"),
-    ("☁️", "cloud", "server sync backup"),
-    ("🗄️", "database", "storage archive cabinet"),
-    ("💾", "floppy", "save disk storage"),
-    ("🧩", "puzzle", "plugin module extension"),
-    ("🔌", "plug", "api connect integration"),
-    ("🔋", "battery", "power energy charge"),
-    ("📡", "satellite", "signal api network"),
-    ("⚛️", "atom", "science physics core"),
-    // Status & color dots
-    ("✅", "check", "done ok yes complete"),
-    ("☑️", "ballot_check", "done task checkbox"),
-    ("❌", "x", "no cancel error close"),
-    ("⚠️", "warning", "alert caution danger"),
-    ("ℹ️", "info", "help note details"),
-    ("❓", "question", "help faq ask"),
-    ("❗", "exclamation", "important alert"),
-    ("➕", "plus", "add new create"),
-    ("♻️", "recycle", "reuse refresh loop"),
-    ("🔴", "red_circle", "dot urgent stop"),
-    ("🟠", "orange_circle", "dot warning"),
-    ("🟡", "yellow_circle", "dot pending"),
-    ("🟢", "green_circle", "dot active ok done"),
-    ("🔵", "blue_circle", "dot info"),
-    ("🟣", "purple_circle", "dot"),
-    // Nature, food & lifestyle
-    ("☀️", "sun", "light day bright morning"),
-    ("🌙", "moon", "night dark sleep"),
-    ("🌈", "rainbow", "color pride"),
-    ("❄️", "snowflake", "cold winter ice"),
-    ("💧", "droplet", "water rain drop"),
-    ("🌱", "seedling", "grow start new plant"),
-    ("🌿", "herb", "leaf plant nature"),
-    ("🍃", "leaf", "nature wind green"),
-    ("🌲", "tree", "forest nature evergreen"),
-    ("🌵", "cactus", "desert plant"),
-    ("🌸", "cherry_blossom", "flower pink spring"),
-    ("🌹", "rose", "flower red love"),
-    ("☕", "coffee", "drink cafe morning brew"),
-    ("🍵", "tea", "drink green matcha"),
-    ("🍎", "apple", "fruit food red"),
-    ("🍕", "pizza", "food lunch party"),
-    ("🎂", "cake", "birthday party dessert"),
-    ("🏠", "house", "home personal"),
-    ("🏢", "office", "work company building"),
-    ("✈️", "airplane", "travel trip flight"),
-    ("🚗", "car", "drive travel auto"),
-    ("🎨", "art", "design palette paint ui"),
-    ("🎵", "music", "song audio note"),
-    ("🎧", "headphones", "audio podcast focus"),
-    ("📷", "camera", "photo image picture"),
-    ("🎬", "video", "movie film media"),
-    ("🎮", "gamepad", "game play fun"),
-    ("💰", "money", "finance cash budget"),
-    ("💵", "dollar", "finance price money"),
-    ("💳", "credit_card", "payment billing"),
+/// UI state for the inline Properties emoji picker.
+#[derive(Debug, Clone, Copy)]
+pub struct EmojiPickerState {
+    /// Whether the inline picker panel is expanded.
+    pub open: bool,
+    /// Active Unicode emoji category tab when the search query is empty.
+    pub group: Group,
+}
+
+impl Default for EmojiPickerState {
+    fn default() -> Self {
+        Self {
+            open: false,
+            group: Group::SmileysAndEmotion,
+        }
+    }
+}
+
+/// Ordered category tabs mapping each Unicode [`Group`] to a representative glyph and label.
+const GROUP_TABS: &[(Group, &str, &str)] = &[
+    (Group::SmileysAndEmotion, "😀", "Smileys & Emotion"),
+    (Group::PeopleAndBody, "👋", "People & Body"),
+    (Group::AnimalsAndNature, "🌿", "Animals & Nature"),
+    (Group::FoodAndDrink, "☕", "Food & Drink"),
+    (Group::TravelAndPlaces, "🚀", "Travel & Places"),
+    (Group::Activities, "🎯", "Activities"),
+    (Group::Objects, "📝", "Objects"),
+    (Group::Symbols, "✨", "Symbols"),
+    (Group::Flags, "🚩", "Flags"),
 ];
+
+fn group_label(group: Group) -> &'static str {
+    GROUP_TABS
+        .iter()
+        .find(|(g, _, _)| *g == group)
+        .map(|(_, _, label)| *label)
+        .unwrap_or("Emoji")
+}
 
 /// Normalizes a shortcode query by trimming whitespace and surrounding colons.
 fn normalize_query(raw: &str) -> String {
     raw.trim().trim_matches(':').to_lowercase()
 }
 
-/// Resolves an exact shortcode such as `:smile:`, `:smile`, or `smile`.
+/// Resolves an exact shortcode such as `:smile:`, `:rocket`, or `book`.
 pub fn resolve_shortcode(raw: &str) -> Option<&'static str> {
     let key = normalize_query(raw);
     if key.is_empty() {
         return None;
     }
-    EMOJIS
-        .iter()
-        .find(|(_, code, _)| *code == key)
-        .map(|(glyph, _, _)| *glyph)
+    emojis::get_by_shortcode(&key).map(Emoji::as_str)
 }
 
-/// Searches emojis by shortcode prefix, shortcode substring, or keywords.
-pub fn search_emojis(raw: &str) -> Vec<EmojiEntry> {
+/// Searches all Unicode emojis by shortcode prefix first, then shortcode/name substring.
+pub fn search_emojis(raw: &str) -> Vec<&'static Emoji> {
     let q = normalize_query(raw);
     if q.is_empty() {
-        return EMOJIS.to_vec();
+        return Vec::new();
     }
     let mut prefix = Vec::new();
     let mut other = Vec::new();
-    for &entry in EMOJIS {
-        let (_, code, keywords) = entry;
-        if code.starts_with(&q) {
-            prefix.push(entry);
-        } else if code.contains(&q) || keywords.contains(&q) {
-            other.push(entry);
+    for emoji in emojis::iter() {
+        let code_prefix = emoji.shortcodes().any(|s| s.starts_with(&q));
+        if code_prefix {
+            prefix.push(emoji);
+        } else if emoji.shortcodes().any(|s| s.contains(&q))
+            || emoji.name().to_lowercase().contains(&q)
+        {
+            other.push(emoji);
+        }
+        if prefix.len() >= MAX_SEARCH_RESULTS {
+            break;
         }
     }
     prefix.extend(other);
+    prefix.truncate(MAX_SEARCH_RESULTS);
     prefix
 }
 
-/// Renders the Properties `ICON` trigger and inline emoji picker grid.
+/// Renders the Properties `ICON` trigger and inline Unicode emoji picker panel.
 pub fn render_emoji_control(
     view: &AppWindow,
     current_icon: Option<&str>,
@@ -236,7 +111,7 @@ pub fn render_emoji_control(
         .items_center()
         .rounded_md()
         .border_1()
-        .border_color(if view.emoji_picker_open {
+        .border_color(if view.emoji_picker.open {
             cx.theme().primary
         } else {
             border
@@ -294,10 +169,58 @@ pub fn render_emoji_control(
 
     let mut container = v_flex().gap_1p5().child(trigger);
 
-    if view.emoji_picker_open {
+    if view.emoji_picker.open {
         let query = view.icon_input.read(cx).value().to_string();
-        let matches = search_emojis(&query);
-        let grid: AnyElement = if matches.is_empty() {
+        let searching = !normalize_query(&query).is_empty();
+        let active_group = view.emoji_picker.group;
+        let entries: Vec<&'static Emoji> = if searching {
+            search_emojis(&query)
+        } else {
+            active_group.emojis().collect()
+        };
+
+        let mut tabs = h_flex()
+            .w_full()
+            .gap_0p5()
+            .pb_1()
+            .border_b_1()
+            .border_color(border)
+            .justify_between();
+        for &(group, glyph, _) in GROUP_TABS {
+            let selected = !searching && group == active_group;
+            tabs = tabs.child(
+                div()
+                    .id(SharedString::from(format!("emoji-tab-{glyph}")))
+                    .w(px(24.))
+                    .h(px(24.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded_sm()
+                    .text_sm()
+                    .cursor_pointer()
+                    .opacity(if selected { 1.0 } else { 0.55 })
+                    .bg(if selected {
+                        cx.theme().list_active
+                    } else {
+                        gpui::transparent_black()
+                    })
+                    .hover(|s| s.bg(cx.theme().list_hover).opacity(1.0))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.emoji_picker.group = group;
+                        if !this.icon_input.read(cx).value().is_empty() {
+                            this.syncing_inputs = true;
+                            this.icon_input
+                                .update(cx, |input, cx| input.set_value("", window, cx));
+                            this.syncing_inputs = false;
+                        }
+                        cx.notify();
+                    }))
+                    .child(glyph),
+            );
+        }
+
+        let grid: AnyElement = if entries.is_empty() {
             div()
                 .py_3()
                 .text_xs()
@@ -305,14 +228,15 @@ pub fn render_emoji_control(
                 .child("No matching emoji.")
                 .into_any_element()
         } else {
-            let mut cells = h_flex().flex_wrap().gap_1();
-            for (emoji, code, _) in matches {
-                let selected = current == Some(emoji);
+            let mut cells = h_flex().flex_wrap().gap_0p5();
+            for (idx, emoji) in entries.into_iter().enumerate() {
+                let glyph = emoji.as_str();
+                let selected = current == Some(glyph);
                 cells = cells.child(
                     div()
-                        .id(SharedString::from(format!("emoji-{code}")))
-                        .w(px(30.))
-                        .h(px(30.))
+                        .id(SharedString::from(format!("emoji-cell-{idx}")))
+                        .w(px(28.))
+                        .h(px(28.))
                         .flex()
                         .items_center()
                         .justify_center()
@@ -326,35 +250,42 @@ pub fn render_emoji_control(
                         })
                         .hover(|s| s.bg(cx.theme().list_hover))
                         .on_click(cx.listener(move |this, _, window, cx| {
-                            this.apply_page_icon(Some(emoji.to_owned()), window, cx);
+                            this.apply_page_icon(Some(glyph.to_owned()), window, cx);
                         }))
-                        .child(emoji),
+                        .child(glyph),
                 );
             }
             div()
                 .id("emoji-grid-scroll")
-                .max_h(px(196.))
+                .max_h(px(210.))
                 .overflow_y_scroll()
                 .child(cells)
                 .into_any_element()
         };
 
+        let section_label = if searching {
+            "SEARCH RESULTS"
+        } else {
+            group_label(active_group)
+        };
+
         let panel = v_flex()
             .w_full()
             .p_2()
-            .gap_2()
+            .gap_1p5()
             .rounded_md()
             .border_1()
             .border_color(border)
             .bg(cx.theme().popover)
             .child(Input::new(&view.icon_input).xsmall())
-            .child(grid)
+            .child(tabs)
             .child(
                 div()
                     .text_xs()
                     .text_color(muted)
-                    .child("Type :smile or click an emoji"),
-            );
+                    .child(section_label.to_uppercase()),
+            )
+            .child(grid);
         container = container.child(panel);
     }
 
@@ -368,18 +299,25 @@ mod tests {
     #[test]
     fn resolves_shortcodes_with_or_without_colons() {
         assert_eq!(resolve_shortcode(":smile:"), Some("😄"));
-        assert_eq!(resolve_shortcode(":smile"), Some("😄"));
-        assert_eq!(resolve_shortcode("ROCKET"), Some("🚀"));
-        assert_eq!(resolve_shortcode(":unknown_emoji:"), None);
-        assert_eq!(resolve_shortcode("  "), None);
+        assert_eq!(resolve_shortcode(":rocket"), Some("🚀"));
+        assert_eq!(resolve_shortcode("FIRE"), Some("🔥"));
+        assert_eq!(resolve_shortcode(":definitely_not_an_emoji:"), None);
+        assert_eq!(resolve_shortcode("   "), None);
     }
 
     #[test]
-    fn searches_prefix_before_keywords() {
+    fn searches_prefix_and_name_and_caps_results() {
         let hits = search_emojis(":smile");
         assert!(!hits.is_empty());
-        assert_eq!(hits[0].1, "smile");
-        let by_keyword = search_emojis("brainstorm");
-        assert!(by_keyword.iter().any(|(_, code, _)| *code == "bulb"));
+        assert!(hits[0].shortcodes().any(|s| s.starts_with("smile")));
+        assert!(search_emojis("rocket").iter().any(|e| e.as_str() == "🚀"));
+        assert!(search_emojis("a").len() <= MAX_SEARCH_RESULTS);
+    }
+
+    #[test]
+    fn group_tabs_all_have_emojis() {
+        for &(group, _, _) in GROUP_TABS {
+            assert!(group.emojis().next().is_some(), "empty group: {group:?}");
+        }
     }
 }

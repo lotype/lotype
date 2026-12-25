@@ -66,7 +66,7 @@ pub struct AppWindow {
     pub(crate) renaming_page: Option<PageId>,
     pub(crate) page_menu: Option<PageMenuState>,
     pub(crate) icon_input: Entity<InputState>,
-    pub(crate) emoji_picker_open: bool,
+    pub(crate) emoji_picker: super::emoji_picker::EmojiPickerState,
     pub(crate) tags_input: Entity<InputState>,
     pub(crate) syncing_inputs: bool,
 
@@ -120,7 +120,7 @@ impl AppWindow {
         })
         .detach();
         cx.subscribe_in(&icon_input, window, |this, _, event, window, cx| {
-            if this.syncing_inputs || !this.emoji_picker_open {
+            if this.syncing_inputs || !this.emoji_picker.open {
                 return;
             }
             match event {
@@ -143,7 +143,7 @@ impl AppWindow {
                     } else if let Some(glyph) = super::emoji_picker::resolve_shortcode(&raw) {
                         Some(glyph.to_owned())
                     } else if let Some(first) = super::emoji_picker::search_emojis(&raw).first() {
-                        Some(first.0.to_owned())
+                        Some(first.as_str().to_owned())
                     } else {
                         Some(raw)
                     };
@@ -211,7 +211,7 @@ impl AppWindow {
             renaming_page: None,
             page_menu: None,
             icon_input,
-            emoji_picker_open: false,
+            emoji_picker: Default::default(),
             tags_input,
             syncing_inputs: false,
             sidebar_visible: true,
@@ -342,8 +342,8 @@ impl AppWindow {
     }
 
     pub(crate) fn toggle_emoji_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.emoji_picker_open = !self.emoji_picker_open;
-        if self.emoji_picker_open {
+        self.emoji_picker.open = !self.emoji_picker.open;
+        if self.emoji_picker.open {
             self.syncing_inputs = true;
             self.icon_input
                 .update(cx, |input, cx| input.set_value("", window, cx));
@@ -359,7 +359,7 @@ impl AppWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.emoji_picker_open = false;
+        self.emoji_picker.open = false;
         self.syncing_inputs = true;
         self.icon_input
             .update(cx, |input, cx| input.set_value("", window, cx));
@@ -374,7 +374,7 @@ impl AppWindow {
     pub(crate) fn sync_header_inputs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let meta = self.active_page_meta();
         self.syncing_inputs = true;
-        self.emoji_picker_open = false;
+        self.emoji_picker.open = false;
         if let Some(meta) = meta {
             let tags = meta.tags.join(", ");
             self.icon_input
