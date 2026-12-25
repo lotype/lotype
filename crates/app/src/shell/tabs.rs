@@ -1,14 +1,16 @@
 //! Top tab bar: open page tabs, traffic-light-safe expand sidebar trigger when
-//! collapsed, editor undo/redo buttons, favorite, export, focus mode, right
-//! inspector toggle, and save status indicator using embedded Lucide SVG icons.
+//! collapsed, editor undo/redo buttons, favorite, more-actions export popover,
+//! focus mode, right inspector toggle, and save status indicator using Lucide SVGs.
 
 use gpui::{
-    AnyElement, Context, Focusable, MouseButton, SharedString, Window, div, prelude::*, px,
+    AnyElement, Context, Focusable, MouseButton, SharedString, Window, deferred, div, prelude::*,
+    px,
 };
 use gpui_component::button::{Button, ButtonVariants};
-use gpui_component::{ActiveTheme, Disableable, Sizable, h_flex};
+use gpui_component::{ActiveTheme, Disableable, Sizable, h_flex, v_flex};
 
 use super::AppWindow;
+use super::export_dialog::ExportFormat;
 use crate::icons::{self, icon};
 use crate::platform;
 
@@ -197,13 +199,13 @@ pub fn render_tab_bar(
                     })),
             )
             .child(
-                Button::new("tb-export")
+                Button::new("tb-more")
                     .xsmall()
                     .ghost()
-                    .icon(icon(icons::DOWNLOAD))
+                    .tooltip("More actions")
+                    .icon(icon(icons::ELLIPSIS))
                     .on_click(cx.listener(|this, _, _, cx| {
-                        this.export_dialog.status = None;
-                        this.export_dialog.open = true;
+                        this.more_menu_open = !this.more_menu_open;
                         cx.notify();
                     })),
             )
@@ -254,4 +256,124 @@ pub fn render_tab_bar(
         .child(tabs_row)
         .child(right_controls)
         .into_any_element()
+}
+
+/// Renders the floating export actions popover triggered by the top bar ellipsis button.
+pub fn render_more_menu(
+    view: &AppWindow,
+    _window: &mut Window,
+    cx: &mut Context<AppWindow>,
+) -> Option<AnyElement> {
+    if !view.more_menu_open || view.active_page_id.is_none() {
+        return None;
+    }
+    let border = cx.theme().border;
+    let muted = cx.theme().muted_foreground;
+    let right_offset = if view.inspector_visible && !view.focus_mode {
+        px(view.inspector_width + 12.)
+    } else {
+        px(12.)
+    };
+
+    type ClickFn = Box<dyn Fn(&gpui::ClickEvent, &mut Window, &mut gpui::App)>;
+    let item = |id: &'static str,
+                glyph: &'static [u8],
+                tint: gpui::Hsla,
+                label: &'static str,
+                ext: &'static str,
+                on_click: ClickFn| {
+        h_flex()
+            .id(id)
+            .px_2p5()
+            .py_1p5()
+            .gap_2()
+            .items_center()
+            .rounded_md()
+            .cursor_pointer()
+            .hover(|s| s.bg(cx.theme().list_hover))
+            .on_click(on_click)
+            .child(icon(glyph).xsmall().text_color(tint))
+            .child(div().flex_1().min_w_0().text_sm().child(label))
+            .child(div().text_xs().text_color(muted).child(ext))
+    };
+
+    let pdf_tint = cx.theme().danger;
+    let docx_tint = cx.theme().primary;
+    let menu = v_flex()
+        .w(px(224.))
+        .p_1()
+        .gap_0p5()
+        .rounded_lg()
+        .border_1()
+        .border_color(border)
+        .bg(cx.theme().popover)
+        .shadow_md()
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .child(item(
+            "more-exp-pdf",
+            icons::PRINTER,
+            pdf_tint,
+            "Export to PDF",
+            ".pdf",
+            Box::new(cx.listener(|this, _, _, cx| {
+                this.more_menu_open = false;
+                this.export_dialog.format = ExportFormat::Pdf;
+                this.export_dialog.status = None;
+                this.export_dialog.open = true;
+                cx.notify();
+            })),
+        ))
+        .child(item(
+            "more-exp-docx",
+            icons::FILE_TEXT,
+            docx_tint,
+            "Export to DOCX",
+            ".docx",
+            Box::new(cx.listener(|this, _, _, cx| {
+                this.more_menu_open = false;
+                this.export_dialog.format = ExportFormat::Docx;
+                this.export_dialog.status = None;
+                this.export_dialog.open = true;
+                cx.notify();
+            })),
+        ))
+        .child(item(
+            "more-exp-md",
+            icons::FILE_CODE,
+            muted,
+            "Export to Markdown",
+            ".md",
+            Box::new(cx.listener(|this, _, window, cx| {
+                this.more_menu_open = false;
+                this.export_active_markdown(window, cx);
+                cx.notify();
+            })),
+        ));
+
+    Some(
+        div()
+            .id("more-menu-backdrop")
+            .occlude()
+            .absolute()
+            .inset_0()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    this.more_menu_open = false;
+                    cx.notify();
+                    cx.stop_propagation();
+                }),
+            )
+            .child(
+                deferred(
+                    div()
+                        .absolute()
+                        .top(px(42.))
+                        .right(right_offset)
+                        .child(menu),
+                )
+                .with_priority(2),
+            )
+            .into_any_element(),
+    )
 }

@@ -418,6 +418,56 @@ impl AppWindow {
         .detach();
     }
 
+    pub(crate) fn export_active_markdown(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (Some(page_id), Some(ws)) = (self.active_page_id.clone(), self.workspace.clone())
+        else {
+            return;
+        };
+        let default_name = self
+            .active_page_meta()
+            .map(|m| format!("{}.md", sanitize_filename(&m.title)))
+            .unwrap_or_else(|| "export.md".to_owned());
+        let dir = dirs::desktop_dir()
+            .or_else(dirs::home_dir)
+            .unwrap_or_else(|| PathBuf::from("."));
+        let rx = cx.prompt_for_new_path(&dir, Some(&default_name));
+        let rt = self.runtime.clone();
+
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(Ok(Some(dest))) = rx.await else {
+                return;
+            };
+            let res = rt
+                .spawn(async move {
+                    let ws = ws.lock().await;
+                    let meta = ws.manifest().page(&page_id).ok_or_else(|| {
+                        lotype_workspace::WorkspaceError::Index("page not found".to_owned())
+                    })?;
+                    let doc: Document = ws.load_page(&page_id).await?;
+                    let md = lotype_workspace::markdown_io::render_page_markdown(
+                        &meta,
+                        &doc,
+                        ws.manifest(),
+                    );
+                    std::fs::write(&dest, md)?;
+                    Ok::<_, lotype_workspace::WorkspaceError>(dest)
+                })
+                .await;
+            let _ = this.update_in(cx, |view, _, cx| {
+                if let Ok(Ok(dest)) = res {
+                    view.save_status_label = format!(
+                        "Exported {}",
+                        dest.file_name()
+                            .and_then(|n| n.to_str())
+                            .unwrap_or("Markdown")
+                    );
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
     pub(crate) fn run_export(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let (Some(page_id), Some(ws)) = (self.active_page_id.clone(), self.workspace.clone())
         else {

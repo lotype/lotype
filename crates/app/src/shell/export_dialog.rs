@@ -43,27 +43,10 @@ pub fn render_export_dialog(
     let border = cx.theme().border;
     let bg = cx.theme().popover;
     let muted = cx.theme().muted_foreground;
-
-    let format_row = h_flex()
-        .gap_2()
-        .child(exp_toggle(
-            "PDF",
-            state.format == ExportFormat::Pdf,
-            "exp-fmt-pdf",
-            cx.listener(|this, _, _, cx| {
-                this.export_dialog.format = ExportFormat::Pdf;
-                cx.notify();
-            }),
-        ))
-        .child(exp_toggle(
-            "DOCX",
-            state.format == ExportFormat::Docx,
-            "exp-fmt-docx",
-            cx.listener(|this, _, _, cx| {
-                this.export_dialog.format = ExportFormat::Docx;
-                cx.notify();
-            }),
-        ));
+    let modal_title = match state.format {
+        ExportFormat::Pdf => "Export to PDF",
+        ExportFormat::Docx => "Export to DOCX",
+    };
 
     let scope_row = h_flex()
         .gap_2()
@@ -235,8 +218,7 @@ pub fn render_export_dialog(
                     .border_color(border)
                     .bg(bg)
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .child(div().text_base().font_bold().child("Export Page"))
-                    .child(field("FORMAT", format_row))
+                    .child(div().text_base().font_bold().child(modal_title))
                     .child(field("SCOPE", scope_row))
                     .child(field("PAGE SIZE", size_row))
                     .child(field("MARGINS", margin_row))

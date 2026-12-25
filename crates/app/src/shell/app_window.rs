@@ -20,7 +20,7 @@ use super::inspector::render_inspector;
 use super::page_menu::{PageMenuState, render_page_menu};
 use super::settings_dialog::{SettingsDialogState, render_settings_dialog};
 use super::sidebar::render_sidebar;
-use super::tabs::render_tab_bar;
+use super::tabs::{render_more_menu, render_tab_bar};
 use super::welcome::render_welcome;
 use super::{InspectorTab, OutlineEntry, extract_outline, format_timestamp, word_count};
 use crate::ai::AiConfig;
@@ -79,6 +79,7 @@ pub struct AppWindow {
     pub(crate) trash_expanded: bool,
     pub(crate) selected_trash: HashSet<PageId>,
     pub(crate) vault_menu_open: bool,
+    pub(crate) more_menu_open: bool,
     pub(crate) collapsed_pages: HashSet<PageId>,
 
     pub(crate) palette: CommandPaletteState,
@@ -223,6 +224,7 @@ impl AppWindow {
             trash_expanded: false,
             selected_trash: HashSet::new(),
             vault_menu_open: false,
+            more_menu_open: false,
             collapsed_pages: HashSet::new(),
             palette,
             export_dialog: ExportDialogState::default(),
@@ -375,6 +377,7 @@ impl AppWindow {
         let meta = self.active_page_meta();
         self.syncing_inputs = true;
         self.emoji_picker.open = false;
+        self.more_menu_open = false;
         if let Some(meta) = meta {
             let tags = meta.tags.join(", ");
             self.icon_input
@@ -573,6 +576,7 @@ impl Render for AppWindow {
                     }),
             )
             .children(render_page_menu(self, window, cx))
+            .children(render_more_menu(self, window, cx))
             .children(render_palette(self, window, cx))
             .children(render_export_dialog(self, window, cx))
             .children(render_settings_dialog(self, window, cx))
