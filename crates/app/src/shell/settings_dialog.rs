@@ -8,7 +8,7 @@ use gpui_component::{ActiveTheme, Disableable, Sizable, StyledExt, h_flex, v_fle
 
 use super::AppWindow;
 use crate::icons::{self, icon};
-use crate::prefs::{EditorFontChoice, ThemePreference};
+use crate::prefs::{EditorFontChoice, EditorSpacingChoice, ThemePreference};
 
 /// Interactive state for the settings dialog.
 pub struct SettingsDialogState {
@@ -64,6 +64,7 @@ pub fn render_settings_dialog(
     let auto_mirror = view.auto_mirror_enabled();
     let purge_days = view.trash_purge_days();
     let current_font = view.prefs.editor_font;
+    let current_spacing = view.prefs.editor_spacing;
     let current_theme = view.prefs.theme_preference;
     let models = view.settings_dialog.available_models.clone();
     let loading = view.settings_dialog.loading_models;
@@ -102,6 +103,31 @@ pub fn render_settings_dialog(
                 .label(font.label())
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.set_editor_font(font, cx);
+                }));
+            if active { btn.outline() } else { btn.ghost() }
+        }),
+    );
+
+    let spacing_row = h_flex().gap_2().children(
+        [
+            EditorSpacingChoice::Compact,
+            EditorSpacingChoice::Comfortable,
+            EditorSpacingChoice::Relaxed,
+        ]
+        .into_iter()
+        .map(|choice| {
+            let active = choice == current_spacing;
+            let btn = Button::new(("set-spacing", choice as usize))
+                .small()
+                .label(choice.label())
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.prefs.editor_spacing = choice;
+                    let _ = this.prefs.save();
+                    let spacing = choice.to_spacing();
+                    for editor in this.save_state.cache.editors() {
+                        editor.update(cx, |ed, cx| ed.set_spacing(spacing, cx));
+                    }
+                    cx.notify();
                 }));
             if active { btn.outline() } else { btn.ghost() }
         }),
@@ -313,6 +339,15 @@ pub fn render_settings_dialog(
                                     .border_color(border)
                                     .child(div().text_xs().text_color(muted).child("EDITOR FONT"))
                                     .child(font_row),
+                            )
+                            .child(
+                                v_flex()
+                                    .gap_2()
+                                    .pb_3()
+                                    .border_b_1()
+                                    .border_color(border)
+                                    .child(div().text_xs().text_color(muted).child("BLOCK SPACING"))
+                                    .child(spacing_row),
                             )
                             .child(
                                 v_flex()

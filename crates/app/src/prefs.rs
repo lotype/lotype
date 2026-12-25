@@ -78,6 +78,38 @@ impl ThemePreference {
     }
 }
 
+/// Selectable vertical block spacing preset for the editor canvas.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum EditorSpacingChoice {
+    /// Tight spacing matching the original SDK defaults.
+    Compact,
+    /// Balanced reading/writing rhythm.
+    #[default]
+    Comfortable,
+    /// Airy spacing for long-form prose.
+    Relaxed,
+}
+
+impl EditorSpacingChoice {
+    /// Human-readable label shown in Settings.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Compact => "Compact",
+            Self::Comfortable => "Comfortable",
+            Self::Relaxed => "Relaxed",
+        }
+    }
+
+    /// Converts this preference to [`lotype_ui::EditorSpacing`].
+    pub fn to_spacing(self) -> lotype_ui::EditorSpacing {
+        match self {
+            Self::Compact => lotype_ui::EditorSpacing::compact(),
+            Self::Comfortable => lotype_ui::EditorSpacing::comfortable(),
+            Self::Relaxed => lotype_ui::EditorSpacing::relaxed(),
+        }
+    }
+}
+
 /// Persistent preferences shared across workspaces.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AppPrefs {
@@ -90,6 +122,9 @@ pub struct AppPrefs {
     pub theme_preference: ThemePreference,
     /// Selected editor font family.
     pub editor_font: EditorFontChoice,
+    /// Selected vertical spacing between editor blocks.
+    #[serde(default)]
+    pub editor_spacing: EditorSpacingChoice,
     /// Maximum centered reading column width in pixels.
     pub reading_width: f32,
 }
@@ -101,6 +136,7 @@ impl Default for AppPrefs {
             last_workspace: None,
             theme_preference: ThemePreference::System,
             editor_font: EditorFontChoice::Sans,
+            editor_spacing: EditorSpacingChoice::Comfortable,
             reading_width: 720.0,
         }
     }

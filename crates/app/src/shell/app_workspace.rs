@@ -359,10 +359,12 @@ impl AppWindow {
                     !ai_cfg.model.trim().is_empty() && !ai_cfg.normalized_base_url().is_empty();
                 let rt_for_ai = view.runtime.clone();
 
+                let editor_spacing = view.prefs.editor_spacing.to_spacing();
                 let editor_entity = cx.new(|cx| {
                     let header_host = host.clone();
                     let header_page_id = page_id.clone();
                     let mut ed_view = EditorView::new(make_editor(doc), cx)
+                        .with_spacing(editor_spacing)
                         .with_header(move |_, cx| {
                             header_host
                                 .read_with(cx, |app, cx| {

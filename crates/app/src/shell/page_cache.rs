@@ -95,6 +95,10 @@ impl LruPages<CachedPage> {
             entry.backlinks = backlinks;
         }
     }
+
+    pub(crate) fn editors(&self) -> Vec<Entity<EditorView>> {
+        self.entries.values().map(|e| e.editor.clone()).collect()
+    }
 }
 
 /// Tracks the active editor's observer, last observed document version, any
