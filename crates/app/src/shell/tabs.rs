@@ -113,6 +113,39 @@ pub fn render_tab_bar(
         );
     }
 
+    let show_sidebar_tip = if cfg!(target_os = "macos") {
+        "Show sidebar (⌘B)"
+    } else {
+        "Show sidebar (Ctrl+B)"
+    };
+    let fav_tip = if is_fav {
+        "Remove from favorites"
+    } else {
+        "Add to favorites"
+    };
+    let focus_tip = if cfg!(target_os = "macos") {
+        if view.focus_mode {
+            "Exit focus mode (⌘⇧\\)"
+        } else {
+            "Focus mode (⌘⇧\\)"
+        }
+    } else if view.focus_mode {
+        "Exit focus mode (Ctrl+Shift+\\)"
+    } else {
+        "Focus mode (Ctrl+Shift+\\)"
+    };
+    let inspector_tip = if cfg!(target_os = "macos") {
+        if view.inspector_visible {
+            "Hide inspector (⌘⌥B)"
+        } else {
+            "Show inspector (⌘⌥B)"
+        }
+    } else if view.inspector_visible {
+        "Hide inspector (Ctrl+Alt+B)"
+    } else {
+        "Show inspector (Ctrl+Alt+B)"
+    };
+
     let left_controls = h_flex()
         .gap_1()
         .items_center()
@@ -121,6 +154,7 @@ pub fn render_tab_bar(
                 Button::new("tb-sidebar-open")
                     .small()
                     .ghost()
+                    .tooltip(show_sidebar_tip)
                     .icon(icon(icons::PANEL_LEFT_OPEN).with_size(px(16.)))
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.sidebar_visible = true;
@@ -131,17 +165,21 @@ pub fn render_tab_bar(
         })
         .child(
             Button::new("tb-undo")
-                .xsmall()
+                .small()
                 .ghost()
                 .disabled(!can_undo)
                 .opacity(if can_undo { 1.0 } else { 0.3 })
                 .when(can_undo, |b| b.cursor_pointer())
                 .tooltip(undo_tip)
-                .icon(icon(icons::UNDO).text_color(if can_undo {
-                    cx.theme().foreground
-                } else {
-                    muted
-                }))
+                .icon(
+                    icon(icons::UNDO)
+                        .with_size(px(16.))
+                        .text_color(if can_undo {
+                            cx.theme().foreground
+                        } else {
+                            muted
+                        }),
+                )
                 .on_click(cx.listener(|this, _, window, cx| {
                     if let Some(editor) = this.active_editor.clone() {
                         let changed = editor.update(cx, |ed, cx| ed.undo(cx));
@@ -154,17 +192,21 @@ pub fn render_tab_bar(
         )
         .child(
             Button::new("tb-redo")
-                .xsmall()
+                .small()
                 .ghost()
                 .disabled(!can_redo)
                 .opacity(if can_redo { 1.0 } else { 0.3 })
                 .when(can_redo, |b| b.cursor_pointer())
                 .tooltip(redo_tip)
-                .icon(icon(icons::REDO).text_color(if can_redo {
-                    cx.theme().foreground
-                } else {
-                    muted
-                }))
+                .icon(
+                    icon(icons::REDO)
+                        .with_size(px(16.))
+                        .text_color(if can_redo {
+                            cx.theme().foreground
+                        } else {
+                            muted
+                        }),
+                )
                 .on_click(cx.listener(|this, _, window, cx| {
                     if let Some(editor) = this.active_editor.clone() {
                         let changed = editor.update(cx, |ed, cx| ed.redo(cx));
@@ -187,12 +229,16 @@ pub fn render_tab_bar(
                 .child(view.save_status_label.clone()),
         )
         .when(active_id.is_some(), |r| {
-            let star =
-                icon(icons::STAR).text_color(if is_fav { cx.theme().warning } else { muted });
+            let star = icon(icons::STAR).with_size(px(16.)).text_color(if is_fav {
+                cx.theme().warning
+            } else {
+                muted
+            });
             r.child(
                 Button::new("tb-fav")
-                    .xsmall()
+                    .small()
                     .ghost()
+                    .tooltip(fav_tip)
                     .icon(star)
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.toggle_active_favorite(cx);
@@ -200,10 +246,10 @@ pub fn render_tab_bar(
             )
             .child(
                 Button::new("tb-more")
-                    .xsmall()
+                    .small()
                     .ghost()
                     .tooltip("More actions")
-                    .icon(icon(icons::ELLIPSIS))
+                    .icon(icon(icons::ELLIPSIS).with_size(px(16.)))
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.more_menu_open = !this.more_menu_open;
                         cx.notify();
@@ -212,22 +258,27 @@ pub fn render_tab_bar(
         })
         .child(
             Button::new("tb-focus")
-                .xsmall()
+                .small()
                 .ghost()
-                .icon(icon(if view.focus_mode {
-                    icons::MINIMIZE
-                } else {
-                    icons::MAXIMIZE
-                }))
+                .tooltip(focus_tip)
+                .icon(
+                    icon(if view.focus_mode {
+                        icons::MINIMIZE
+                    } else {
+                        icons::MAXIMIZE
+                    })
+                    .with_size(px(15.)),
+                )
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.toggle_focus_mode(cx);
                 })),
         )
         .child(
             Button::new("tb-inspector")
-                .xsmall()
+                .small()
                 .ghost()
-                .icon(icon(icons::PANEL_RIGHT))
+                .tooltip(inspector_tip)
+                .icon(icon(icons::PANEL_RIGHT).with_size(px(16.)))
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.inspector_visible = !this.inspector_visible;
                     cx.notify();
@@ -292,7 +343,7 @@ pub fn render_more_menu(
             .cursor_pointer()
             .hover(|s| s.bg(cx.theme().list_hover))
             .on_click(on_click)
-            .child(icon(glyph).xsmall().text_color(tint))
+            .child(icon(glyph).with_size(px(15.)).text_color(tint))
             .child(div().flex_1().min_w_0().text_sm().child(label))
             .child(div().text_xs().text_color(muted).child(ext))
     };

@@ -69,6 +69,11 @@ pub fn render_sidebar(
             Button::new("sb-collapse")
                 .small()
                 .ghost()
+                .tooltip(if cfg!(target_os = "macos") {
+                    "Hide sidebar (⌘B)"
+                } else {
+                    "Hide sidebar (Ctrl+B)"
+                })
                 .icon(icon(icons::PANEL_LEFT_CLOSE).with_size(px(16.)))
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.sidebar_visible = false;
@@ -181,6 +186,11 @@ pub fn render_sidebar(
                 Button::new("tree-root-add")
                     .xsmall()
                     .ghost()
+                    .tooltip(if cfg!(target_os = "macos") {
+                        "New page (⌘N)"
+                    } else {
+                        "New page (Ctrl+N)"
+                    })
                     .icon(icon(icons::PLUS))
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.create_new_page(None, "Untitled", window, cx);
@@ -247,6 +257,7 @@ pub fn render_sidebar(
                             Button::new("vault-switch-btn")
                                 .xsmall()
                                 .ghost()
+                                .tooltip("Switch workspace")
                                 .icon(icon(icons::CHEVRONS_UP_DOWN))
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.vault_menu_open = !this.vault_menu_open;
@@ -257,6 +268,11 @@ pub fn render_sidebar(
                             Button::new("sb-settings")
                                 .xsmall()
                                 .ghost()
+                                .tooltip(if cfg!(target_os = "macos") {
+                                    "Settings (⌘,)"
+                                } else {
+                                    "Settings (Ctrl+,)"
+                                })
                                 .icon(icon(icons::SETTINGS))
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.vault_menu_open = false;
