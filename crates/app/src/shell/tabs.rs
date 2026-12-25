@@ -1,10 +1,12 @@
 //! Top tab bar: open page tabs, traffic-light-safe expand sidebar trigger when
-//! collapsed, history navigation, favorite, export, focus mode, right inspector
-//! toggle, and save status indicator using embedded Lucide SVG icons.
+//! collapsed, editor undo/redo buttons, favorite, export, focus mode, right
+//! inspector toggle, and save status indicator using embedded Lucide SVG icons.
 
-use gpui::{AnyElement, Context, MouseButton, SharedString, Window, div, prelude::*, px};
+use gpui::{
+    AnyElement, Context, Focusable, MouseButton, SharedString, Window, div, prelude::*, px,
+};
 use gpui_component::button::{Button, ButtonVariants};
-use gpui_component::{ActiveTheme, Sizable, h_flex};
+use gpui_component::{ActiveTheme, Disableable, Sizable, h_flex};
 
 use super::AppWindow;
 use crate::icons::{self, icon};
@@ -21,6 +23,23 @@ pub fn render_tab_bar(
     let active_id = view.active_page_id.clone();
     let is_fav = view.active_page_meta().is_some_and(|m| m.favorite);
     let sidebar_shown = view.sidebar_visible && !view.focus_mode;
+    let (can_undo, can_redo) = match &view.active_editor {
+        Some(editor) => {
+            let ed = editor.read(cx);
+            (ed.can_undo(), ed.can_redo())
+        }
+        None => (false, false),
+    };
+    let undo_tip = if cfg!(target_os = "macos") {
+        "Undo (⌘Z)"
+    } else {
+        "Undo (Ctrl+Z)"
+    };
+    let redo_tip = if cfg!(target_os = "macos") {
+        "Redo (⌘⇧Z)"
+    } else {
+        "Redo (Ctrl+Shift+Z)"
+    };
 
     let mut tabs_row = h_flex()
         .flex_1()
@@ -109,21 +128,49 @@ pub fn render_tab_bar(
             )
         })
         .child(
-            Button::new("tb-back")
+            Button::new("tb-undo")
                 .xsmall()
                 .ghost()
-                .icon(icon(icons::CHEVRON_LEFT))
+                .disabled(!can_undo)
+                .opacity(if can_undo { 1.0 } else { 0.3 })
+                .when(can_undo, |b| b.cursor_pointer())
+                .tooltip(undo_tip)
+                .icon(icon(icons::UNDO).text_color(if can_undo {
+                    cx.theme().foreground
+                } else {
+                    muted
+                }))
                 .on_click(cx.listener(|this, _, window, cx| {
-                    this.navigate_back(window, cx);
+                    if let Some(editor) = this.active_editor.clone() {
+                        let changed = editor.update(cx, |ed, cx| ed.undo(cx));
+                        if changed {
+                            editor.read(cx).focus_handle(cx).focus(window, cx);
+                        }
+                        cx.notify();
+                    }
                 })),
         )
         .child(
-            Button::new("tb-fwd")
+            Button::new("tb-redo")
                 .xsmall()
                 .ghost()
-                .icon(icon(icons::CHEVRON_RIGHT))
+                .disabled(!can_redo)
+                .opacity(if can_redo { 1.0 } else { 0.3 })
+                .when(can_redo, |b| b.cursor_pointer())
+                .tooltip(redo_tip)
+                .icon(icon(icons::REDO).text_color(if can_redo {
+                    cx.theme().foreground
+                } else {
+                    muted
+                }))
                 .on_click(cx.listener(|this, _, window, cx| {
-                    this.navigate_forward(window, cx);
+                    if let Some(editor) = this.active_editor.clone() {
+                        let changed = editor.update(cx, |ed, cx| ed.redo(cx));
+                        if changed {
+                            editor.read(cx).focus_handle(cx).focus(window, cx);
+                        }
+                        cx.notify();
+                    }
                 })),
         );
 

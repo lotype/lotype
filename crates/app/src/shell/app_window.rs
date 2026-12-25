@@ -13,6 +13,7 @@ use lotype_core::Editor;
 use lotype_ui::{AiPanel, EditorView};
 use lotype_workspace::{Backlink, PageId, PageMeta, TreeNode, Workspace};
 
+use super::app_page::ActiveSaveState;
 use super::command_palette::{CommandPaletteState, render_palette};
 use super::export_dialog::{ExportDialogState, render_export_dialog};
 use super::inspector::render_inspector;
@@ -52,14 +53,14 @@ pub struct AppWindow {
     pub(crate) active_page_id: Option<PageId>,
     pub(crate) history: Vec<PageId>,
     pub(crate) history_index: usize,
+    pub(crate) open_page_seq: u64,
     pub(crate) active_editor: Option<Entity<EditorView>>,
     pub(crate) active_ai_panel: Option<Entity<AiPanel>>,
     pub(crate) active_backlinks: Vec<Backlink>,
     pub(crate) cached_outline: Vec<OutlineEntry>,
     pub(crate) cached_word_count: usize,
-    pub(crate) pending_save_task: Option<gpui::Task<()>>,
     pub(crate) save_status_label: String,
-    pub(crate) dirty_page: Option<PageId>,
+    pub(crate) save_state: ActiveSaveState,
 
     pub(crate) rename_input: Entity<InputState>,
     pub(crate) renaming_page: Option<PageId>,
@@ -198,14 +199,14 @@ impl AppWindow {
             active_page_id: None,
             history: Vec::new(),
             history_index: 0,
+            open_page_seq: 0,
             active_editor: None,
             active_ai_panel: None,
             active_backlinks: Vec::new(),
             cached_outline: Vec::new(),
             cached_word_count: 0,
-            pending_save_task: None,
             save_status_label: "Saved".to_owned(),
-            dirty_page: None,
+            save_state: ActiveSaveState::default(),
             rename_input,
             renaming_page: None,
             page_menu: None,

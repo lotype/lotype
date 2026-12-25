@@ -153,14 +153,14 @@ impl AppWindow {
                 view.open_tabs.clear();
                 view.history.clear();
                 view.history_index = 0;
+                view.open_page_seq = view.open_page_seq.wrapping_add(1);
                 view.active_page_id = None;
                 view.active_editor = None;
                 view.active_ai_panel = None;
                 view.active_backlinks.clear();
                 view.cached_outline.clear();
                 view.cached_word_count = 0;
-                view.dirty_page = None;
-                view.pending_save_task = None;
+                view.save_state = Default::default();
                 view.save_status_label = "Saved".to_owned();
                 view.trash_expanded = false;
                 view.selected_trash.clear();
@@ -193,14 +193,14 @@ impl AppWindow {
         self.open_tabs.clear();
         self.history.clear();
         self.history_index = 0;
+        self.open_page_seq = self.open_page_seq.wrapping_add(1);
         self.active_page_id = None;
         self.active_editor = None;
         self.active_ai_panel = None;
         self.active_backlinks.clear();
         self.cached_outline.clear();
         self.cached_word_count = 0;
-        self.dirty_page = None;
-        self.pending_save_task = None;
+        self.save_state = Default::default();
         self.save_status_label = "Saved".to_owned();
         self.trash_expanded = false;
         self.selected_trash.clear();
@@ -270,12 +270,24 @@ impl AppWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.open_page_with_history(page_id, None, window, cx);
+    }
+
+    pub(crate) fn open_page_with_history(
+        &mut self,
+        page_id: PageId,
+        history_nav: Option<(usize, usize)>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(ws) = self.workspace.clone() else {
             return;
         };
         // Flush any dirty active page immediately before switching.
         self.flush_dirty_now(cx);
 
+        self.open_page_seq = self.open_page_seq.wrapping_add(1);
+        let seq = self.open_page_seq;
         let epoch = self.workspace_epoch;
         let rt = self.runtime.clone();
         let load_id = page_id.clone();
@@ -301,18 +313,44 @@ impl AppWindow {
                     Ok::<_, lotype_workspace::WorkspaceError>((doc, backlinks, bundle))
                 })
                 .await;
-            let Ok(Ok((doc, backlinks, bundle))) = res else {
-                return;
+            let (doc, backlinks, bundle) = match res {
+                Ok(Ok(data)) => data,
+                _ => {
+                    let _ = this.update_in(cx, |view, _, cx| {
+                        if view.workspace_epoch != epoch || view.open_page_seq != seq {
+                            return;
+                        }
+                        if let Some((target_idx, prev_idx)) = history_nav {
+                            if view.history.get(target_idx) == Some(&page_id) {
+                                view.history.remove(target_idx);
+                                let restored = if prev_idx > target_idx {
+                                    prev_idx - 1
+                                } else {
+                                    prev_idx
+                                };
+                                view.history_index =
+                                    restored.min(view.history.len().saturating_sub(1));
+                            } else {
+                                view.history_index =
+                                    prev_idx.min(view.history.len().saturating_sub(1));
+                            }
+                            cx.notify();
+                        }
+                    });
+                    return;
+                }
             };
             let _ = this.update_in(cx, |view, window, cx| {
-                if view.workspace_epoch != epoch {
+                if view.workspace_epoch != epoch || view.open_page_seq != seq {
                     return;
                 }
                 if !view.open_tabs.contains(&page_id) {
                     view.open_tabs.push(page_id.clone());
                 }
-                if view.history.get(view.history_index) != Some(&page_id) {
-                    view.history.truncate(view.history_index.saturating_add(1));
+                if history_nav.is_none() && view.history.get(view.history_index) != Some(&page_id) {
+                    if !view.history.is_empty() {
+                        view.history.truncate(view.history_index.saturating_add(1));
+                    }
                     view.history.push(page_id.clone());
                     view.history_index = view.history.len() - 1;
                 }
@@ -467,13 +505,22 @@ impl AppWindow {
                     install_editor_extensions(ed_view, cx)
                 });
 
-                cx.observe(&editor_entity, |this: &mut Self, _, cx| {
-                    this.refresh_outline_from_editor(cx);
-                    if let Some(id) = this.active_page_id.clone() {
-                        this.schedule_debounced_save(id, cx);
+                let observed_page_id = page_id.clone();
+                view.save_state.last_version =
+                    Some(editor_entity.read(cx).editor().document().version());
+                let editor_sub = cx.observe(&editor_entity, move |this: &mut Self, ed, cx| {
+                    if this.active_page_id.as_ref() != Some(&observed_page_id) {
+                        return;
                     }
-                })
-                .detach();
+                    let version = ed.read(cx).editor().document().version();
+                    if this.save_state.last_version.as_ref() != Some(&version) {
+                        this.save_state.last_version = Some(version);
+                        this.schedule_debounced_save(observed_page_id.clone(), ed, cx);
+                    }
+                    this.refresh_outline_from_editor(cx);
+                    cx.notify();
+                });
+                view.save_state.subscription = Some(editor_sub);
 
                 view.active_ai_panel = has_ai.then(|| {
                     let ed = editor_entity.clone();
@@ -483,7 +530,9 @@ impl AppWindow {
                 view.active_editor = Some(editor_entity);
                 view.sync_header_inputs(window, cx);
                 view.refresh_outline_from_editor(cx);
-                view.save_status_label = "Saved".to_owned();
+                if view.save_state.dirty.is_none() {
+                    view.save_status_label = "Saved".to_owned();
+                }
                 if !view.palette.open && !view.settings_dialog.open && !view.export_dialog.open {
                     focus_handle.focus(window, cx);
                 }

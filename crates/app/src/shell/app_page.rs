@@ -3,16 +3,33 @@
 
 use std::time::Duration;
 
-use gpui::{Context, Window};
+use gpui::{Context, Entity, Subscription, Task, Window};
+use lotype_core::Version;
+use lotype_ui::EditorView;
 use lotype_workspace::PageId;
 
 use super::app_window::AppWindow;
 use super::app_workspace::snapshot_workspace;
 use super::build_schema;
 
+/// Tracks the active editor's observer, last observed document version, and
+/// any unsaved change bound strictly to its own `(PageId, Entity<EditorView>)`.
+#[derive(Default)]
+pub(crate) struct ActiveSaveState {
+    pub(crate) dirty: Option<(PageId, Entity<EditorView>)>,
+    pub(crate) last_version: Option<Version>,
+    pub(crate) subscription: Option<Subscription>,
+    pub(crate) pending_task: Option<Task<()>>,
+}
+
 impl AppWindow {
-    pub(crate) fn schedule_debounced_save(&mut self, page_id: PageId, cx: &mut Context<Self>) {
-        self.dirty_page = Some(page_id.clone());
+    pub(crate) fn schedule_debounced_save(
+        &mut self,
+        page_id: PageId,
+        editor: Entity<EditorView>,
+        cx: &mut Context<Self>,
+    ) {
+        self.save_state.dirty = Some((page_id, editor));
         self.save_status_label = "Saving…".to_owned();
         let task = cx.spawn(async move |this, cx| {
             cx.background_executor()
@@ -22,22 +39,21 @@ impl AppWindow {
                 view.flush_dirty_now(cx);
             });
         });
-        self.pending_save_task = Some(task);
+        self.save_state.pending_task = Some(task);
     }
 
     pub(crate) fn flush_dirty_now(&mut self, cx: &mut Context<Self>) {
-        let (Some(page_id), Some(editor), Some(ws)) = (
-            self.dirty_page.take(),
-            self.active_editor.clone(),
-            self.workspace.clone(),
-        ) else {
+        let (Some((page_id, editor)), Some(ws)) =
+            (self.save_state.dirty.take(), self.workspace.clone())
+        else {
             return;
         };
-        self.pending_save_task = None;
+        self.save_state.pending_task = None;
         let snapshot = editor.read(cx).editor().document().export_snapshot();
         let Ok(bytes) = snapshot else {
             return;
         };
+        let saved_id = page_id.clone();
         let epoch = self.workspace_epoch;
         let rt = self.runtime.clone();
         let schema = build_schema();
@@ -60,11 +76,13 @@ impl AppWindow {
                     return;
                 }
                 view.apply_snapshot(snap);
-                view.active_backlinks = backlinks;
-                if view.dirty_page.is_none() {
+                if view.active_page_id.as_ref() == Some(&saved_id) {
+                    view.active_backlinks = backlinks;
+                    view.notify_active_editor(cx);
+                }
+                if view.save_state.dirty.is_none() {
                     view.save_status_label = "Saved".to_owned();
                 }
-                view.notify_active_editor(cx);
                 cx.notify();
             });
         })
@@ -344,20 +362,16 @@ impl AppWindow {
         cx: &mut Context<Self>,
     ) {
         if self
-            .dirty_page
+            .save_state
+            .dirty
             .as_ref()
-            .is_some_and(|dirty| ids.contains(dirty))
+            .is_some_and(|(dirty_id, _)| ids.contains(dirty_id))
         {
-            self.dirty_page = None;
-            self.pending_save_task = None;
+            self.save_state.dirty = None;
+            self.save_state.pending_task = None;
             self.save_status_label = "Saved".to_owned();
         }
-        self.history.retain(|id| !ids.contains(id));
-        if self.history.is_empty() {
-            self.history_index = 0;
-        } else {
-            self.history_index = self.history_index.min(self.history.len() - 1);
-        }
+        prune_history(&mut self.history, &mut self.history_index, ids);
         for id in ids {
             self.collapsed_pages.remove(id);
         }
@@ -378,6 +392,8 @@ impl AppWindow {
     }
 
     fn clear_active_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.save_state.subscription = None;
+        self.save_state.last_version = None;
         self.active_page_id = None;
         self.active_editor = None;
         self.active_ai_panel = None;
@@ -394,6 +410,9 @@ impl AppWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.active_page_id.as_ref() == Some(&page_id) {
+            self.flush_dirty_now(cx);
+        }
         self.open_tabs.retain(|id| id != &page_id);
         if self.active_page_id.as_ref() == Some(&page_id) {
             if let Some(next) = self.open_tabs.last().cloned() {
@@ -406,20 +425,36 @@ impl AppWindow {
         }
     }
 
+    pub(crate) fn can_go_back(&self) -> bool {
+        self.history_index > 0 && self.history_index < self.history.len()
+    }
+
+    pub(crate) fn can_go_forward(&self) -> bool {
+        !self.history.is_empty() && self.history_index + 1 < self.history.len()
+    }
+
     pub(crate) fn navigate_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.history_index > 0 {
-            self.history_index -= 1;
-            let id = self.history[self.history_index].clone();
-            self.open_page(id, window, cx);
+        if !self.can_go_back() {
+            return;
         }
+        let prev_index = self.history_index;
+        let target_index = prev_index - 1;
+        let id = self.history[target_index].clone();
+        self.history_index = target_index;
+        self.open_page_with_history(id, Some((target_index, prev_index)), window, cx);
+        cx.notify();
     }
 
     pub(crate) fn navigate_forward(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.history_index + 1 < self.history.len() {
-            self.history_index += 1;
-            let id = self.history[self.history_index].clone();
-            self.open_page(id, window, cx);
+        if !self.can_go_forward() {
+            return;
         }
+        let prev_index = self.history_index;
+        let target_index = prev_index + 1;
+        let id = self.history[target_index].clone();
+        self.history_index = target_index;
+        self.open_page_with_history(id, Some((target_index, prev_index)), window, cx);
+        cx.notify();
     }
 
     pub(crate) fn refresh_active_backlinks(&mut self) {
@@ -428,5 +463,63 @@ impl AppWindow {
         {
             self.active_backlinks = guard.backlinks_to(id).unwrap_or_default();
         }
+    }
+}
+
+/// Removes `removed` IDs from `history`, collapsing adjacent duplicates while
+/// keeping `index` pointing at the same surviving entry (or nearest valid slot).
+fn prune_history(history: &mut Vec<PageId>, index: &mut usize, removed: &[PageId]) {
+    let mut new_history: Vec<PageId> = Vec::with_capacity(history.len());
+    let mut new_index = 0usize;
+    let current_idx = (*index).min(history.len().saturating_sub(1));
+
+    for (i, id) in history.drain(..).enumerate() {
+        if removed.contains(&id) {
+            if i < current_idx && !new_history.is_empty() {
+                new_index = new_history.len() - 1;
+            }
+            continue;
+        }
+        if new_history.last() == Some(&id) {
+            if i <= current_idx {
+                new_index = new_history.len() - 1;
+            }
+            continue;
+        }
+        new_history.push(id);
+        if i <= current_idx {
+            new_index = new_history.len() - 1;
+        }
+    }
+
+    *history = new_history;
+    *index = if history.is_empty() {
+        0
+    } else {
+        new_index.min(history.len() - 1)
+    };
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn prune_history_shifts_index_and_dedups_adjacent() {
+        let a = PageId::new("a");
+        let b = PageId::new("b");
+        let c = PageId::new("c");
+
+        let mut hist = vec![a.clone(), b.clone(), c.clone()];
+        let mut idx = 1; // viewing b
+        prune_history(&mut hist, &mut idx, std::slice::from_ref(&a));
+        assert_eq!(hist, vec![b.clone(), c.clone()]);
+        assert_eq!(idx, 0); // still viewing b
+
+        let mut hist2 = vec![a.clone(), b.clone(), a.clone()];
+        let mut idx2 = 2; // viewing second a
+        prune_history(&mut hist2, &mut idx2, &[b]);
+        assert_eq!(hist2, vec![a]);
+        assert_eq!(idx2, 0);
     }
 }
