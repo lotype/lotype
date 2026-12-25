@@ -4883,7 +4883,7 @@ dependencies = [
 
 [[package]]
 name = "lotype"
-version = "0.1.0-alpha.0"
+version = "0.1.0-alpha.1"
 dependencies = [
  "lotype-ai",
  "lotype-code",
@@ -4897,7 +4897,7 @@ dependencies = [
 
 [[package]]
 name = "lotype-ai"
-version = "0.1.0-alpha.0"
+version = "0.1.0-alpha.1"
 dependencies = [
  "futures-core",
  "lotype-ai",
@@ -4909,7 +4909,7 @@ dependencies = [
 
 [[package]]
 name = "lotype-app"
-version = "0.1.0-alpha.0"
+version = "0.1.0-alpha.1"
 dependencies = [
  "async-channel",
  "dirs 6.0.0",
@@ -4938,7 +4938,7 @@ dependencies = [
 
 [[package]]
 name = "lotype-code"
-version = "0.1.0-alpha.0"
+version = "0.1.0-alpha.1"
 dependencies = [
  "gpui-component",
  "gpui-pre",
@@ -4950,7 +4950,7 @@ dependencies = [
 
 [[package]]
 name = "lotype-core"
-version = "0.1.0-alpha.0"
+version = "0.1.0-alpha.1"
 dependencies = [
  "criterion",
  "loro",
@@ -4962,7 +4962,7 @@ dependencies = [
 
 [[package]]
 name = "lotype-diagram"
-version = "0.1.0-alpha.0"
+version = "0.1.0-alpha.1"
 dependencies = [
  "bezel-mermaid",
  "gpui-component",
@@ -4973,7 +4973,7 @@ dependencies = [
 
 [[package]]
 name = "lotype-export"
-version = "0.1.0-alpha.0"
+version = "0.1.0-alpha.1"
 dependencies = [
  "docx-rs",
  "lotype-core",
@@ -4989,7 +4989,7 @@ dependencies = [
 
 [[package]]
 name = "lotype-math"
-version = "0.1.0-alpha.0"
+version = "0.1.0-alpha.1"
 dependencies = [
  "gpui-component",
  "gpui-pre",
@@ -5000,7 +5000,7 @@ dependencies = [
 
 [[package]]
 name = "lotype-server"
-version = "0.1.0-alpha.0"
+version = "0.1.0-alpha.1"
 dependencies = [
  "axum",
  "futures-util",
@@ -5013,7 +5013,7 @@ dependencies = [
 
 [[package]]
 name = "lotype-storage"
-version = "0.1.0-alpha.0"
+version = "0.1.0-alpha.1"
 dependencies = [
  "lotype-core",
  "rusqlite",
@@ -5022,7 +5022,7 @@ dependencies = [
 
 [[package]]
 name = "lotype-ui"
-version = "0.1.0-alpha.0"
+version = "0.1.0-alpha.1"
 dependencies = [
  "futures-util",
  "gpui-component",
@@ -5043,7 +5043,7 @@ dependencies = [
 
 [[package]]
 name = "lotype-workspace"
-version = "0.1.0-alpha.0"
+version = "0.1.0-alpha.1"
 dependencies = [
  "hex",
  "loro",

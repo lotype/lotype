@@ -43,7 +43,7 @@ Depend on `lotype` with a single version pin and opt into only the capabilities 
 
 ```toml
 [dependencies]
-lotype = { version = "0.1.0-alpha.0", features = ["ui", "code", "diagram", "math", "sqlite", "autosave"] }
+lotype = { version = "0.1.0-alpha.1", features = ["ui", "code", "diagram", "math", "sqlite", "autosave"] }
 ```
 
 ```rust
