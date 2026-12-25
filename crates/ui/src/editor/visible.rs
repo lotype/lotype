@@ -34,10 +34,18 @@ pub(crate) struct Heights {
     /// that did while rows near it were first measured, which moves it.
     follow: u8,
     follow_write: u8,
+    /// Target block being scrolled to the top of the viewport, plus remaining
+    /// layout frames allowed for intervening unmeasured blocks to settle.
+    scroll_target: Option<(BlockId, u8)>,
     /// How many rows in sight frames laid out apart, where no one sees
     /// them, for tests: none should be.
     unseen: usize,
 }
+
+/// Top padding kept above a block jumped to via [`EditorView::scroll_to_block`].
+const SCROLL_TARGET_TOP_PAD: f32 = 16.;
+/// Maximum frames allowed for a scroll jump to settle across unmeasured rows.
+const SCROLL_TARGET_FRAMES: u8 = 6;
 
 /// What a frame does with a row.
 pub(crate) enum Plan {
@@ -52,6 +60,13 @@ pub(crate) enum Plan {
 }
 
 impl Heights {
+    /// Requests scrolling `block` to the top of the viewport over the next few
+    /// frames so unmeasured rows above it can settle accurately.
+    pub(super) fn request_scroll_to(&mut self, block: BlockId) {
+        self.anchor = None;
+        self.scroll_target = Some((block, SCROLL_TARGET_FRAMES));
+    }
+
     pub(super) fn anchor_block(&self) -> Option<BlockId> {
         self.anchor.map(|(block, _)| block)
     }
@@ -266,7 +281,40 @@ impl EditorView {
         };
         let mut top = -self.scroll.offset().y;
         let mut first = 0;
-        if let Some((anchor, mut below)) = self.heights.anchor.take()
+        let scroll_target_block = self.heights.scroll_target.map(|(block, _)| block);
+        if let Some((target_block, remaining)) = self.heights.scroll_target {
+            self.heights.anchor = None;
+            if let Some(at) = rows.iter().position(|block| *block == target_block) {
+                first = at;
+                let y: Pixels = self.heights.header_height + (0..at).map(height).sum();
+                let mut wanted = (y - gpui::px(SCROLL_TARGET_TOP_PAD)).max(Pixels::ZERO);
+                let max_y = self.scroll.max_offset().y;
+                if max_y > Pixels::ZERO {
+                    wanted = wanted.min(max_y);
+                }
+                let delta = if top > wanted {
+                    top - wanted
+                } else {
+                    wanted - top
+                };
+                let moved = delta > gpui::px(0.5);
+                if moved {
+                    let mut offset = self.scroll.offset();
+                    offset.y = -wanted;
+                    self.scroll.set_offset(offset);
+                    top = wanted;
+                }
+                let target_unmeasured = heights[at].is_none();
+                if remaining > 0 && (target_unmeasured || moved) {
+                    self.heights.scroll_target = Some((target_block, remaining - 1));
+                    window.request_animation_frame();
+                } else {
+                    self.heights.scroll_target = None;
+                }
+            } else {
+                self.heights.scroll_target = None;
+            }
+        } else if let Some((anchor, mut below)) = self.heights.anchor.take()
             && let Some(at) = rows.iter().position(|block| *block == anchor)
         {
             first = at;
@@ -291,6 +339,7 @@ impl EditorView {
             let tall = height(at);
             let near = y + tall >= from && y <= to;
             let wanted = wanted.contains(&at)
+                || Some(*block) == scroll_target_block
                 || Some(*block) == editing_media
                 || Some(*block) == ai_after
                 || Some(*block) == ai_writing;

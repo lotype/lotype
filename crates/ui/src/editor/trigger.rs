@@ -140,7 +140,10 @@ impl EditorView {
                 .set_selection(Some(Selection::caret(Pos::new(target, 0))))
                 .ok();
         }
-        self.reveal.set(true);
+        // Align the target block to the top of the viewport and stop `reveal`
+        // from fighting the jump with minimal edge-scroll.
+        self.reveal.set(false);
+        self.heights.request_scroll_to(block);
         cx.notify();
     }
 
