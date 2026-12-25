@@ -4,13 +4,14 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use gpui::{Context, Focusable, PathPromptOptions, Task, Window, div, prelude::*};
+use gpui::{Context, PathPromptOptions, Task, Window, div, prelude::*};
 use gpui_component::ActiveTheme;
 use lotype_ui::{AiPanel, EditorView, InlineTriggerItem, MediaSource, RenderedAtom};
 use lotype_workspace::{PageId, PageMeta, TreeNode, Workspace, wikilink};
 
 use super::app_window::{AppWindow, install_editor_extensions, make_editor};
 use super::build_schema;
+use super::page_cache::CachedPage;
 use crate::ai::{AiConfig, OpenAiProvider, secret_account_for_workspace};
 
 pub(crate) struct WsSnapshot {
@@ -288,6 +289,12 @@ impl AppWindow {
 
         self.open_page_seq = self.open_page_seq.wrapping_add(1);
         let seq = self.open_page_seq;
+        // Serve warm tabs immediately from the LRU cache without touching SQLite
+        // or rebuilding Mermaid/Math/Tree-sitter caches and Undo/Redo history.
+        if let Some(cached) = self.save_state.cache.get(&page_id).cloned() {
+            self.activate_editor_page(page_id, cached, history_nav, window, cx);
+            return;
+        }
         let epoch = self.workspace_epoch;
         let rt = self.runtime.clone();
         let load_id = page_id.clone();
@@ -344,19 +351,6 @@ impl AppWindow {
                 if view.workspace_epoch != epoch || view.open_page_seq != seq {
                     return;
                 }
-                if !view.open_tabs.contains(&page_id) {
-                    view.open_tabs.push(page_id.clone());
-                }
-                if history_nav.is_none() && view.history.get(view.history_index) != Some(&page_id) {
-                    if !view.history.is_empty() {
-                        view.history.truncate(view.history_index.saturating_add(1));
-                    }
-                    view.history.push(page_id.clone());
-                    view.history_index = view.history.len() - 1;
-                }
-                view.active_page_id = Some(page_id.clone());
-                view.active_backlinks = backlinks;
-
                 let catalog = Arc::clone(&view.page_catalog);
                 let host = cx.entity().downgrade();
                 let asset_bundle = bundle.clone();
@@ -505,38 +499,20 @@ impl AppWindow {
                     install_editor_extensions(ed_view, cx)
                 });
 
-                let observed_page_id = page_id.clone();
-                view.save_state.last_version =
-                    Some(editor_entity.read(cx).editor().document().version());
-                let editor_sub = cx.observe(&editor_entity, move |this: &mut Self, ed, cx| {
-                    if this.active_page_id.as_ref() != Some(&observed_page_id) {
-                        return;
-                    }
-                    let version = ed.read(cx).editor().document().version();
-                    if this.save_state.last_version.as_ref() != Some(&version) {
-                        this.save_state.last_version = Some(version);
-                        this.schedule_debounced_save(observed_page_id.clone(), ed, cx);
-                    }
-                    this.refresh_outline_from_editor(cx);
-                    cx.notify();
-                });
-                view.save_state.subscription = Some(editor_sub);
-
-                view.active_ai_panel = has_ai.then(|| {
+                let ai_panel = has_ai.then(|| {
                     let ed = editor_entity.clone();
                     cx.new(|cx| AiPanel::new(ed, window, cx))
                 });
-                let focus_handle = editor_entity.read(cx).focus_handle(cx);
-                view.active_editor = Some(editor_entity);
-                view.sync_header_inputs(window, cx);
-                view.refresh_outline_from_editor(cx);
-                if view.save_state.dirty.is_none() {
-                    view.save_status_label = "Saved".to_owned();
-                }
-                if !view.palette.open && !view.settings_dialog.open && !view.export_dialog.open {
-                    focus_handle.focus(window, cx);
-                }
-                cx.notify();
+                let cached = CachedPage {
+                    editor: editor_entity,
+                    ai_panel,
+                    backlinks,
+                };
+                let protected = view.save_state.dirty.as_ref().map(|(id, _)| id.clone());
+                view.save_state
+                    .cache
+                    .insert(page_id.clone(), cached.clone(), protected.as_ref());
+                view.activate_editor_page(page_id, cached, history_nav, window, cx);
             });
         })
         .detach();

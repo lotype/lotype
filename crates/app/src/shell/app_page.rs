@@ -3,24 +3,14 @@
 
 use std::time::Duration;
 
-use gpui::{Context, Entity, Subscription, Task, Window};
-use lotype_core::Version;
+use gpui::{Context, Entity, Window};
 use lotype_ui::EditorView;
 use lotype_workspace::PageId;
 
 use super::app_window::AppWindow;
 use super::app_workspace::snapshot_workspace;
 use super::build_schema;
-
-/// Tracks the active editor's observer, last observed document version, and
-/// any unsaved change bound strictly to its own `(PageId, Entity<EditorView>)`.
-#[derive(Default)]
-pub(crate) struct ActiveSaveState {
-    pub(crate) dirty: Option<(PageId, Entity<EditorView>)>,
-    pub(crate) last_version: Option<Version>,
-    pub(crate) subscription: Option<Subscription>,
-    pub(crate) pending_task: Option<Task<()>>,
-}
+pub(crate) use super::page_cache::ActiveSaveState;
 
 impl AppWindow {
     pub(crate) fn schedule_debounced_save(
@@ -76,6 +66,9 @@ impl AppWindow {
                     return;
                 }
                 view.apply_snapshot(snap);
+                view.save_state
+                    .cache
+                    .update_backlinks(&saved_id, backlinks.clone());
                 if view.active_page_id.as_ref() == Some(&saved_id) {
                     view.active_backlinks = backlinks;
                     view.notify_active_editor(cx);
@@ -376,6 +369,7 @@ impl AppWindow {
             self.collapsed_pages.remove(id);
         }
         self.open_tabs.retain(|id| !ids.contains(id));
+        self.save_state.cache.retain_not(ids);
         if self
             .active_page_id
             .as_ref()
@@ -414,6 +408,7 @@ impl AppWindow {
             self.flush_dirty_now(cx);
         }
         self.open_tabs.retain(|id| id != &page_id);
+        self.save_state.cache.remove(&page_id);
         if self.active_page_id.as_ref() == Some(&page_id) {
             if let Some(next) = self.open_tabs.last().cloned() {
                 self.open_page(next, window, cx);

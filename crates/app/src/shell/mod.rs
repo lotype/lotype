@@ -10,6 +10,7 @@ mod command_palette;
 mod emoji_picker;
 mod export_dialog;
 mod inspector;
+mod page_cache;
 mod page_menu;
 mod settings_dialog;
 mod sidebar;

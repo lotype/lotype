@@ -218,6 +218,8 @@ impl AppWindow {
                     .await;
                 let _ = this.update_in(cx, |view, window, cx| {
                     view.settings_dialog.status = Some("AI settings saved.".to_owned());
+                    view.flush_dirty_now(cx);
+                    view.save_state.cache.clear();
                     if let Some(active) = view.active_page_id.clone() {
                         view.open_page(active, window, cx);
                     }
