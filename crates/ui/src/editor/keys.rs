@@ -208,6 +208,44 @@ impl EditorView {
             self.editor.insert_line_break().ok();
         }
     }
+
+    /// Whether the editor has at least one local edit step that can be undone.
+    pub fn can_undo(&self) -> bool {
+        self.ai.session.is_none() && self.editor.can_undo()
+    }
+
+    /// Whether the editor has at least one undone step that can be redone.
+    pub fn can_redo(&self) -> bool {
+        self.ai.session.is_none() && self.editor.can_redo()
+    }
+
+    /// Undoes the last local edit step, returning whether the document changed.
+    pub fn undo(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.ai.session.is_some() {
+            return false;
+        }
+        let changed = self.editor.undo().unwrap_or(false);
+        if changed {
+            self.composition = None;
+            self.reveal.set(true);
+            cx.notify();
+        }
+        changed
+    }
+
+    /// Redoes the last undone edit step, returning whether the document changed.
+    pub fn redo(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.ai.session.is_some() {
+            return false;
+        }
+        let changed = self.editor.redo().unwrap_or(false);
+        if changed {
+            self.composition = None;
+            self.reveal.set(true);
+            cx.notify();
+        }
+        changed
+    }
 }
 
 #[cfg(test)]
