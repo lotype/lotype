@@ -28,6 +28,7 @@ mod visible;
 
 pub(crate) use ai_controls::{Act, send, status, tier};
 pub use alert::{AlertLook, Shade};
+pub use canvas::EditorSpacing;
 #[cfg(any(test, feature = "test-support"))]
 pub use collab::PeerHighlight;
 pub use media::MediaSource;
@@ -113,6 +114,7 @@ pub struct EditorView {
     block_views: HashMap<String, BlockView>,
     text_decorators: HashMap<String, TextDecorator>,
     header_view: Option<render::HeaderView>,
+    spacing: canvas::EditorSpacing,
     toolbar_filters: Vec<ToolbarFilter>,
     /// Toggle list items whose children are hidden.
     closed: HashSet<BlockId>,
@@ -181,6 +183,7 @@ impl EditorView {
             block_views: HashMap::new(),
             text_decorators: HashMap::new(),
             header_view: None,
+            spacing: canvas::EditorSpacing::default(),
             toolbar_filters: Vec::new(),
             closed: HashSet::new(),
             scroll: ScrollHandle::new(),
@@ -519,7 +522,7 @@ impl Render for EditorView {
         self.reveal_media_form();
         let blank = self.editor.document().children(None);
         if blank.is_ok_and(|blocks| blocks.is_empty()) && all.is_empty() {
-            let empty = render::empty_document(self.has_ai(), cx);
+            let empty = render::empty_document(self.has_ai(), self.spacing.block_padding_y, cx);
             rows.push(if ai_cursor == Some(EditLocation::Removal(None)) {
                 div()
                     .relative()

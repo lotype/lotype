@@ -320,7 +320,8 @@ impl EditorView {
             let Some(bounds) = self.boxes.get(row.block) else {
                 continue;
             };
-            let left = (bounds.left() + px(super::canvas::indent(depth))).min(bounds.right());
+            let left = (bounds.left() + px(super::canvas::indent_at(depth, self.spacing.indent)))
+                .min(bounds.right());
             let width = (bounds.right() - left).max(Pixels::ZERO);
             rects.push(Bounds::new(
                 point(left, bounds.top()),

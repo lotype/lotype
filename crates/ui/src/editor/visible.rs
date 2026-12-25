@@ -67,6 +67,12 @@ impl Heights {
         self.scroll_target = Some((block, SCROLL_TARGET_FRAMES));
     }
 
+    /// Drops cached row heights (e.g. after changing spacing metrics).
+    pub(super) fn clear_heights(&mut self) {
+        self.known.clear();
+        self.laid_out.clear();
+    }
+
     pub(super) fn anchor_block(&self) -> Option<BlockId> {
         self.anchor.map(|(block, _)| block)
     }
@@ -265,7 +271,7 @@ impl EditorView {
         // space around it before any is.
         let known = &self.heights.known;
         let estimate = match known.len() {
-            0 => window.line_height() + gpui::px(4.),
+            0 => window.line_height() + gpui::px(self.spacing.block_padding_y * 2.),
             count => known.values().copied().sum::<Pixels>() / count as f32,
         };
         let heights: Vec<Option<Pixels>> =

@@ -13,15 +13,59 @@ use lotype_core::{AlertKind, BlockColor, BlockId, Document, Pos, Role, Selection
 use super::input::Shown;
 use super::{BlockContent, EditorView};
 
-/// How far each level of nesting moves a block to the right.
-const INDENT: f32 = 24.;
+/// Visual spacing metrics for block rows rendered by [`EditorView`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct EditorSpacing {
+    /// Vertical padding applied to the top and bottom of each block row (`px`).
+    pub block_padding_y: f32,
+    /// Extra top padding added above heading blocks (`px`).
+    pub heading_margin_top: f32,
+    /// Horizontal indentation per nesting level (`px`).
+    pub indent: f32,
+}
+
+impl Default for EditorSpacing {
+    fn default() -> Self {
+        Self::compact()
+    }
+}
+
+impl EditorSpacing {
+    /// Tight spacing matching the original SDK defaults (`2px` row padding, `24px` indent).
+    pub const fn compact() -> Self {
+        Self {
+            block_padding_y: 2.0,
+            heading_margin_top: 0.0,
+            indent: 24.0,
+        }
+    }
+
+    /// Balanced reading/writing rhythm (`4px` row padding, `10px` heading top space).
+    pub const fn comfortable() -> Self {
+        Self {
+            block_padding_y: 4.0,
+            heading_margin_top: 10.0,
+            indent: 24.0,
+        }
+    }
+
+    /// Airy spacing for long-form prose (`6px` row padding, `16px` heading top space, `28px` indent).
+    pub const fn relaxed() -> Self {
+        Self {
+            block_padding_y: 6.0,
+            heading_margin_top: 16.0,
+            indent: 28.0,
+        }
+    }
+}
+
 /// Deeper blocks go no further right, so that a peer's deep nesting
 /// leaves their text room.
 const DEEPEST_INDENT: usize = 16;
 
-/// How far right a block `depth` deep is.
-pub(super) fn indent(depth: usize) -> f32 {
-    INDENT * depth.min(DEEPEST_INDENT) as f32
+/// How far right a block `depth` deep is for a given per-level indent.
+pub(super) fn indent_at(depth: usize, per_level: f32) -> f32 {
+    per_level * depth.min(DEEPEST_INDENT) as f32
 }
 
 /// A quote or an alert around a block: how deep it is, and for an alert
@@ -125,6 +169,26 @@ fn muted(cx: &App) -> Hsla {
 }
 
 impl EditorView {
+    /// Sets the visual block spacing metrics used when rendering rows.
+    pub fn with_spacing(mut self, spacing: EditorSpacing) -> Self {
+        self.spacing = spacing;
+        self
+    }
+
+    /// Updates the visual block spacing metrics live, invalidating cached row heights.
+    pub fn set_spacing(&mut self, spacing: EditorSpacing, cx: &mut Context<Self>) {
+        if self.spacing != spacing {
+            self.spacing = spacing;
+            self.heights.clear_heights();
+            cx.notify();
+        }
+    }
+
+    /// Returns the active [`EditorSpacing`] metrics.
+    pub fn spacing(&self) -> EditorSpacing {
+        self.spacing
+    }
+
     /// A row's element, or `None` for a block this view does not draw.
     pub(super) fn row_element(
         &mut self,
@@ -154,6 +218,15 @@ impl EditorView {
             colored.font_style = FontStyle::Italic;
         }
         let base = &colored;
+        let per_level = self.spacing.indent;
+        let row_indent = indent_at(row.depth, per_level);
+        let pad_y = self.spacing.block_padding_y;
+        let pad_top = pad_y
+            + if row.block_type == block::HEADING {
+                self.spacing.heading_margin_top
+            } else {
+                0.0
+            };
         let custom = self.block_views.get(&row.block_type).cloned();
         let content = match row.block_type.as_str() {
             _ if let Some(view) = custom => {
@@ -214,10 +287,10 @@ impl EditorView {
                 row.child(dashes()).child(label).child(dashes())
             }
             block::IMAGE | block::FILE => div().child(self.media_block(block, cx)?),
-            block::ALERT => div().pl(px(INDENT)).child(self.alert_title(block, cx)),
+            block::ALERT => div().pl(px(per_level)).child(self.alert_title(block, cx)),
             block::TABLE => div().child(self.table_grid(block, base, shown, window, cx)?),
             block::QUOTE => div()
-                .pl(px(INDENT))
+                .pl(px(per_level))
                 .child(self.block_text(block, base, shown, window, cx)?),
             _ if doc.role(block) == Role::Code => div()
                 .w_full()
@@ -232,7 +305,7 @@ impl EditorView {
                 Some(kind) => self.alert_bar(*kind, cx),
                 None => cx.theme().border,
             };
-            let left = px(indent(*depth) + 2.);
+            let left = px(indent_at(*depth, per_level) + 2.);
             let bar = div().absolute().top_0().bottom_0().left(left).w(px(3.));
             bar.bg(color)
         });
@@ -241,7 +314,7 @@ impl EditorView {
         // read as one, with an edge on the left that marks it.
         let selected = row.selected.map(|depth| {
             let overlay = div().absolute().top_0().bottom_0().right_0();
-            let overlay = overlay.left(px(indent(depth)));
+            let overlay = overlay.left(px(indent_at(depth, per_level)));
             let edge = cx.theme().primary;
             overlay
                 .bg(super::paint::selection_color(cx))
@@ -252,11 +325,12 @@ impl EditorView {
             .relative()
             .flex()
             .items_start()
-            .py(px(2.))
-            .pl(px(indent(row.depth)))
+            .pt(px(pad_top))
+            .pb(px(pad_y))
+            .pl(px(row_indent))
             .children(bars)
-            .children(self.side_menu(row.block, indent(row.depth), cx))
-            .children(self.drop_line(row.block, indent(row.depth), cx))
+            .children(self.side_menu(row.block, row_indent, cx))
+            .children(self.drop_line(row.block, row_indent, cx))
             .children(self.marker(row, cx))
             .child(
                 div()
@@ -285,7 +359,11 @@ impl EditorView {
     /// The bullet, number, box or arrow before a list item.
     fn marker(&self, row: &Row, cx: &mut Context<Self>) -> Option<AnyElement> {
         let block = row.block;
-        let slot = div().w(px(INDENT)).flex_none().flex().justify_center();
+        let slot = div()
+            .w(px(self.spacing.indent))
+            .flex_none()
+            .flex()
+            .justify_center();
         let toggle = self.editor.document().role(block) == Role::Toggle;
         let marker = match row.block_type.as_str() {
             _ if toggle => {

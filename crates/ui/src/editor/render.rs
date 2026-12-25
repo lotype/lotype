@@ -86,9 +86,9 @@ use crate::text_el::TextElement;
 
 /// The row of a document with no blocks: where writing starts, as the first
 /// click, key or text makes it a paragraph.
-pub(super) fn empty_document(has_ai: bool, cx: &App) -> AnyElement {
+pub(super) fn empty_document(has_ai: bool, padding_y: f32, cx: &App) -> AnyElement {
     div()
-        .py(px(2.))
+        .py(px(padding_y))
         .text_color(cx.theme().muted_foreground)
         .debug_selector(|| "empty-document".to_owned())
         .child(if has_ai { AI_PLACEHOLDER } else { PLACEHOLDER })

@@ -15,7 +15,7 @@ mod text_el;
 pub use ai_panel::AiPanel;
 pub use copy_button::{CopyButton, CopyFeedback, copy_button};
 pub use editor::{
-    AlertLook, AtomContent, BlockContent, EditorView, InlineTriggerItem, InlineTriggerQuery,
-    MediaSource, RenderedAtom, Shade,
+    AlertLook, AtomContent, BlockContent, EditorSpacing, EditorView, InlineTriggerItem,
+    InlineTriggerQuery, MediaSource, RenderedAtom, Shade,
 };
 pub use text_el::{Interline, LineDecoration, TextDecoration};
