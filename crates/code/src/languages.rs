@@ -39,9 +39,79 @@ pub const LANGUAGES: &[CodeLanguage] = &[
         aliases: &["py", "pyi"],
     },
     CodeLanguage {
+        id: "php",
+        label: "PHP",
+        aliases: &["php3", "php4", "php5", "php8", "phtml"],
+    },
+    CodeLanguage {
         id: "go",
         label: "Go",
         aliases: &["golang"],
+    },
+    CodeLanguage {
+        id: "csharp",
+        label: "C#",
+        aliases: &["cs", "c#"],
+    },
+    CodeLanguage {
+        id: "kotlin",
+        label: "Kotlin",
+        aliases: &["kt", "kts", "ktm"],
+    },
+    CodeLanguage {
+        id: "swift",
+        label: "Swift",
+        aliases: &[],
+    },
+    CodeLanguage {
+        id: "elixir",
+        label: "Elixir",
+        aliases: &["ex", "exs"],
+    },
+    CodeLanguage {
+        id: "scala",
+        label: "Scala",
+        aliases: &[],
+    },
+    CodeLanguage {
+        id: "graphql",
+        label: "GraphQL",
+        aliases: &["gql"],
+    },
+    CodeLanguage {
+        id: "proto",
+        label: "Protobuf",
+        aliases: &["protobuf"],
+    },
+    CodeLanguage {
+        id: "svelte",
+        label: "Svelte",
+        aliases: &[],
+    },
+    CodeLanguage {
+        id: "astro",
+        label: "Astro",
+        aliases: &[],
+    },
+    CodeLanguage {
+        id: "ejs",
+        label: "EJS",
+        aliases: &[],
+    },
+    CodeLanguage {
+        id: "erb",
+        label: "ERB",
+        aliases: &[],
+    },
+    CodeLanguage {
+        id: "cmake",
+        label: "CMake",
+        aliases: &[],
+    },
+    CodeLanguage {
+        id: "make",
+        label: "Makefile",
+        aliases: &["makefile", "mk"],
     },
     CodeLanguage {
         id: "json",
