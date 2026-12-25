@@ -130,19 +130,10 @@ pub fn render_settings_dialog(
         .child(
             Button::new("set-mirror-now")
                 .small()
-                .ghost()
+                .outline()
                 .label("Mirror Now")
                 .on_click(cx.listener(|this, _, window, cx| {
                     this.mirror_all_markdown(window, cx);
-                })),
-        )
-        .child(
-            Button::new("set-import-md")
-                .small()
-                .ghost()
-                .label("Import .md…")
-                .on_click(cx.listener(|this, _, window, cx| {
-                    this.prompt_import_markdown(window, cx);
                 })),
         );
 
@@ -330,10 +321,19 @@ pub fn render_settings_dialog(
                                     .border_b_1()
                                     .border_color(border)
                                     .child(
-                                        div()
-                                            .text_xs()
-                                            .text_color(muted)
-                                            .child("MARKDOWN VAULT (ONE-WAY)"),
+                                        v_flex()
+                                            .gap_1()
+                                            .child(
+                                                div()
+                                                    .text_xs()
+                                                    .text_color(muted)
+                                                    .child("MARKDOWN MIRROR"),
+                                            )
+                                            .child(
+                                                div().text_xs().text_color(muted).child(
+                                                    "One-way backup to <workspace>/markdown/. External edits are not synced back.",
+                                                ),
+                                            ),
                                     )
                                     .child(mirror_row),
                             )

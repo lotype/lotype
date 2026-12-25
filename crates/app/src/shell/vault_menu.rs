@@ -94,6 +94,23 @@ pub fn render_vault_menu(
         .child(div().my_1().h(px(1.)).w_full().bg(border))
         .child(
             h_flex()
+                .id("vault-import-md-action")
+                .px_2p5()
+                .py_1p5()
+                .gap_2p5()
+                .items_center()
+                .rounded_md()
+                .cursor_pointer()
+                .hover(|s| s.bg(cx.theme().list_hover))
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.vault_menu_open = false;
+                    this.prompt_import_markdown(window, cx);
+                }))
+                .child(icon(icons::FILE_TEXT).xsmall().text_color(muted))
+                .child(div().text_sm().text_color(muted).child("Import Markdown…")),
+        )
+        .child(
+            h_flex()
                 .id("vault-open-action")
                 .px_2p5()
                 .py_1p5()
