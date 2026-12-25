@@ -1,6 +1,6 @@
 //! Switchable right inspector panel: Outline · Properties · Backlinks · AI.
 
-use gpui::{AnyElement, Context, Window, div, prelude::*, px};
+use gpui::{AnyElement, Context, Focusable, Window, div, prelude::*, px};
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::input::Input;
 use gpui_component::{ActiveTheme, Sizable, StyledExt, h_flex, v_flex};
@@ -95,8 +95,8 @@ fn render_outline(view: &AppWindow, muted: gpui::Hsla, cx: &mut Context<AppWindo
                         editor.update(cx, |ed, cx| {
                             ed.scroll_to_block(block, cx);
                         });
+                        editor.read(cx).focus_handle(cx).focus(window, cx);
                     }
-                    let _ = window;
                 }))
                 .child(entry.text),
         );
