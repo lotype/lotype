@@ -16,6 +16,7 @@ publish = false
 
 [dependencies]
 docx-rs = "0.4"
+image = "0.25"
 lotype-core.workspace = true
 lotype-diagram.workspace = true
 lotype-math.workspace = true

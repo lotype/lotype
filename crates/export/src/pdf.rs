@@ -2,6 +2,7 @@
 //! fallback when available) and an in-memory virtual [`World`].
 
 use std::collections::HashMap;
+use std::io::Cursor;
 use std::sync::OnceLock;
 
 use lotype_core::Align;
@@ -251,17 +252,24 @@ fn write_block(
             ));
         }
         ExportBlock::Code { language, code } => {
-            let fence = "`".repeat(longest_backticks(code).max(2) + 1);
-            let lang = language.as_deref().unwrap_or("");
+            let raw_call = match language.as_deref().filter(|s| !s.is_empty()) {
+                Some(lang) => format!(
+                    "#raw(\"{}\", block: true, lang: \"{}\")",
+                    escape_string(code),
+                    escape_string(lang)
+                ),
+                None => format!("#raw(\"{}\", block: true)", escape_string(code)),
+            };
             out.push_str(&format!(
-                "#block(fill: rgb(\"#F3F4F6\"), inset: 8pt, radius: 4pt, width: 100%)[\n{fence}{lang}\n{code}\n{fence}\n]\n\n"
+                "#block(fill: rgb(\"#F3F4F6\"), inset: 8pt, radius: 4pt, width: 100%)[{raw_call}]\n\n"
             ));
         }
         ExportBlock::Math { tex, svg } => {
             if let Some(svg_str) = svg {
                 let path = mount_asset(assets, counter, "svg", svg_str.as_bytes().to_vec());
                 out.push_str(&format!(
-                    "#align(center)[#image(\"{path}\", width: auto)]\n\n"
+                    "#align(center)[#image(\"{}\", width: auto)]\n\n",
+                    escape_string(&path)
                 ));
             } else {
                 out.push_str(&format!(
@@ -274,12 +282,13 @@ fn write_block(
             if let Some(svg_str) = svg {
                 let path = mount_asset(assets, counter, "svg", svg_str.as_bytes().to_vec());
                 out.push_str(&format!(
-                    "#align(center)[#image(\"{path}\", width: 95%)]\n\n"
+                    "#align(center)[#image(\"{}\", width: 95%)]\n\n",
+                    escape_string(&path)
                 ));
             } else {
-                let fence = "`".repeat(longest_backticks(source).max(2) + 1);
                 out.push_str(&format!(
-                    "#block(fill: rgb(\"#F3F4F6\"), inset: 8pt, width: 100%)[\n{fence}mermaid\n{source}\n{fence}\n]\n\n"
+                    "#block(fill: rgb(\"#F3F4F6\"), inset: 8pt, width: 100%)[#raw(\"{}\", block: true, lang: \"mermaid\")]\n\n",
+                    escape_string(source)
                 ));
             }
         }
@@ -316,9 +325,15 @@ fn write_block(
             url,
             bytes,
         } => {
-            if let Some((data, ext)) = bytes {
-                let path = mount_asset(assets, counter, ext, data.clone());
-                out.push_str(&format!("#align(center)[#image(\"{path}\", width: 85%)]\n"));
+            if let Some((data, ext)) = bytes
+                .as_ref()
+                .and_then(|(data, _)| prepare_typst_image(data))
+            {
+                let path = mount_asset(assets, counter, ext, data);
+                out.push_str(&format!(
+                    "#align(center)[#image(\"{}\", width: 85%)]\n",
+                    escape_string(&path)
+                ));
                 if !caption.is_empty() {
                     out.push_str(&format!(
                         "#align(center)[#text(size: 9pt, fill: rgb(\"#6B7280\"))[#emph[{}]]]\n\n",
@@ -330,7 +345,7 @@ fn write_block(
             } else {
                 let label = if caption.is_empty() { url } else { caption };
                 out.push_str(&format!(
-                    "#text(fill: rgb(\"#6B7280\"))[#emph[[Image: {}]]]\n\n",
+                    "#text(fill: rgb(\"#6B7280\"))[#emph[\\[Image: {}\\]]]\n\n",
                     escape_typst(label)
                 ));
             }
@@ -353,12 +368,13 @@ fn render_inlines(
     let mut out = String::new();
     for item in inlines {
         match item {
-            ExportInline::LineBreak => out.push_str("\\\n"),
+            ExportInline::LineBreak => out.push_str("#linebreak();"),
             ExportInline::Math { tex, svg } => {
                 if let Some(svg_str) = svg {
                     let path = mount_asset(assets, counter, "svg", svg_str.as_bytes().to_vec());
                     out.push_str(&format!(
-                        "#box(baseline: 20%)[#image(\"{path}\", height: 1.1em)]"
+                        "#box(baseline: 20%)[#image(\"{}\", height: 1.1em)]",
+                        escape_string(&path)
                     ));
                 } else {
                     out.push_str(&format!("#raw(\"{}\")", escape_string(tex)));
@@ -418,10 +434,55 @@ fn mount_asset(
 ) -> String {
     let id = *counter;
     *counter += 1;
-    let ext = if ext.is_empty() { "bin" } else { ext };
+    let clean_ext: String = ext
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .map(|c| c.to_ascii_lowercase())
+        .collect();
+    let ext = if clean_ext.is_empty() {
+        "bin"
+    } else {
+        clean_ext.as_str()
+    };
     let path = format!("assets/item_{id}.{ext}");
     assets.insert(path.clone(), bytes);
     path
+}
+
+fn prepare_typst_image(data: &[u8]) -> Option<(Vec<u8>, &'static str)> {
+    if let Ok(format) = image::guess_format(data) {
+        let img = image::load_from_memory(data).ok()?;
+        if img.width() == 0 || img.height() == 0 {
+            return None;
+        }
+        return match format {
+            image::ImageFormat::Png => Some((data.to_vec(), "png")),
+            image::ImageFormat::Jpeg => Some((data.to_vec(), "jpg")),
+            image::ImageFormat::Gif => Some((data.to_vec(), "gif")),
+            _ => {
+                let mut png = Vec::new();
+                img.write_to(&mut Cursor::new(&mut png), image::ImageFormat::Png)
+                    .ok()?;
+                Some((png, "png"))
+            }
+        };
+    }
+    if let Ok(img) = image::load_from_memory(data) {
+        if img.width() == 0 || img.height() == 0 {
+            return None;
+        }
+        let mut png = Vec::new();
+        img.write_to(&mut Cursor::new(&mut png), image::ImageFormat::Png)
+            .ok()?;
+        return Some((png, "png"));
+    }
+    if let Ok(text) = std::str::from_utf8(data) {
+        let trimmed = text.trim();
+        if trimmed.contains("<svg") && trimmed.contains("</svg>") {
+            return Some((data.to_vec(), "svg"));
+        }
+    }
+    None
 }
 
 fn escape_typst(input: &str) -> String {
@@ -429,7 +490,22 @@ fn escape_typst(input: &str) -> String {
     for ch in input.chars() {
         if matches!(
             ch,
-            '\\' | '#' | '[' | ']' | '*' | '_' | '`' | '$' | '<' | '>' | '@' | '~' | '/'
+            '\\' | '#'
+                | '['
+                | ']'
+                | '*'
+                | '_'
+                | '`'
+                | '$'
+                | '<'
+                | '>'
+                | '@'
+                | '~'
+                | '/'
+                | '='
+                | '-'
+                | '+'
+                | '.'
         ) {
             out.push('\\');
         }
@@ -439,9 +515,9 @@ fn escape_typst(input: &str) -> String {
 }
 
 fn escape_string(input: &str) -> String {
-    input.replace('\\', "\\\\").replace('"', "\\\"")
-}
-
-fn longest_backticks(text: &str) -> usize {
-    text.split(|c| c != '`').map(str::len).max().unwrap_or(0)
+    input
+        .replace('\\', "\\\\")
+        .replace('"', "\\\"")
+        .replace('\r', "\\r")
+        .replace('\n', "\\n")
 }

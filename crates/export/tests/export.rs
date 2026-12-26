@@ -63,3 +63,317 @@ fn pdf_export_produces_valid_pdf_header() {
     let bytes = lotype_export::export_pdf(&ir).unwrap();
     assert!(bytes.starts_with(b"%PDF-"), "expected PDF header");
 }
+
+#[test]
+fn docx_export_falls_back_on_unsupported_or_corrupt_images() {
+    let mut doc = Document::new(Schema::builtin());
+    let svg_img = doc.insert_block(None, 0, block::IMAGE).unwrap();
+    doc.set_attr(svg_img, "url", "lotype://asset/diagram.svg")
+        .unwrap();
+    doc.set_attr(svg_img, "caption", "Vector diagram").unwrap();
+
+    let bad_img = doc.insert_block(None, 1, block::IMAGE).unwrap();
+    doc.set_attr(bad_img, "url", "lotype://asset/corrupt.png")
+        .unwrap();
+    doc.set_attr(bad_img, "caption", "Corrupt image").unwrap();
+
+    let ir = build_single(
+        "Image Fallbacks",
+        &doc,
+        None,
+        ExportOptions::default(),
+        &|url| match url {
+            "lotype://asset/diagram.svg" => Some((
+                b"<svg xmlns='http://www.w3.org/2000/svg'/>".to_vec(),
+                "svg".into(),
+            )),
+            "lotype://asset/corrupt.png" => Some((b"not a real png".to_vec(), "png".into())),
+            _ => None,
+        },
+        &|_| None,
+    );
+    let bytes = export_docx(&ir).unwrap();
+    let mut zip = ZipArchive::new(Cursor::new(bytes)).unwrap();
+    let mut xml = String::new();
+    zip.by_name("word/document.xml")
+        .unwrap()
+        .read_to_string(&mut xml)
+        .unwrap();
+    assert!(xml.contains("[Image: Vector diagram]"));
+    assert!(xml.contains("[Image: Corrupt image]"));
+}
+
+#[test]
+fn docx_export_preserves_image_aspect_ratio() {
+    let mut png = Vec::new();
+    image::RgbaImage::new(200, 50)
+        .write_to(&mut Cursor::new(&mut png), image::ImageFormat::Png)
+        .unwrap();
+
+    let mut doc = Document::new(Schema::builtin());
+    let img = doc.insert_block(None, 0, block::IMAGE).unwrap();
+    doc.set_attr(img, "url", "lotype://asset/wide.png").unwrap();
+
+    let ir = build_single(
+        "Wide Image",
+        &doc,
+        None,
+        ExportOptions::default(),
+        &|_| Some((png.clone(), "png".into())),
+        &|_| None,
+    );
+    let bytes = export_docx(&ir).unwrap();
+    let mut zip = ZipArchive::new(Cursor::new(bytes)).unwrap();
+    let mut xml = String::new();
+    zip.by_name("word/document.xml")
+        .unwrap()
+        .read_to_string(&mut xml)
+        .unwrap();
+
+    let extent = xml
+        .split("<wp:extent ")
+        .nth(1)
+        .and_then(|rest| rest.split("/>").next())
+        .expect("missing wp:extent");
+    let cx: u64 = extent
+        .split("cx=\"")
+        .nth(1)
+        .and_then(|rest| rest.split('"').next())
+        .unwrap()
+        .parse()
+        .unwrap();
+    let cy: u64 = extent
+        .split("cy=\"")
+        .nth(1)
+        .and_then(|rest| rest.split('"').next())
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert_eq!(cx, cy * 4, "expected 4:1 ratio, got cx={cx} cy={cy}");
+}
+
+#[cfg(feature = "pdf")]
+#[test]
+fn pdf_export_handles_special_code_languages_and_fence_breakout_inputs() {
+    let mut doc = Document::new(Schema::builtin());
+    let samples = [
+        ("c++", "int main() { return 0; }"),
+        ("c#", "Console.WriteLine(\"hi\");"),
+        ("markdown", "```rust\nfn demo() {}\n```"),
+        ("rs```\n#panic()", "let x = 1;"),
+    ];
+    for (idx, (lang, code)) in samples.into_iter().enumerate() {
+        let blk = doc.insert_block(None, idx, block::CODE_BLOCK).unwrap();
+        doc.set_attr(blk, "language", lang).unwrap();
+        doc.insert_text(blk, 0, code).unwrap();
+    }
+    let ir = build_single(
+        "Code Fence Safety",
+        &doc,
+        None,
+        ExportOptions::default(),
+        &|_| None,
+        &|_| None,
+    );
+    let bytes = lotype_export::export_pdf(&ir).unwrap();
+    assert!(bytes.starts_with(b"%PDF-"), "expected PDF header");
+}
+
+#[test]
+fn docx_export_handles_zero_level_toc_run_shading_and_rich_alerts() {
+    use lotype_core::{AlertKind, Align};
+    use lotype_export::ir::{
+        ExportBlock, ExportDoc, ExportInline, ExportListKind, ExportSection, InlineStyle,
+    };
+
+    let ir = ExportDoc {
+        title: "Alert & Shading".into(),
+        metadata: None,
+        options: ExportOptions {
+            include_toc: true,
+            ..ExportOptions::default()
+        },
+        sections: vec![ExportSection {
+            title: "Alert & Shading".into(),
+            metadata: None,
+            blocks: vec![
+                ExportBlock::Heading {
+                    level: 0,
+                    align: Align::Left,
+                    inlines: vec![ExportInline::Text {
+                        text: "Zero Level".into(),
+                        style: InlineStyle::default(),
+                    }],
+                },
+                ExportBlock::Paragraph {
+                    depth: 0,
+                    align: Align::Left,
+                    text_color: None,
+                    bg_color: None,
+                    inlines: vec![ExportInline::Text {
+                        text: "Highlighted".into(),
+                        style: InlineStyle {
+                            bg_color: Some("yellow".into()),
+                            ..InlineStyle::default()
+                        },
+                    }],
+                },
+                ExportBlock::Alert {
+                    kind: AlertKind::Note,
+                    children: vec![
+                        ExportBlock::Paragraph {
+                            depth: 0,
+                            align: Align::Left,
+                            text_color: None,
+                            bg_color: None,
+                            inlines: vec![ExportInline::Text {
+                                text: "Bold Link".into(),
+                                style: InlineStyle {
+                                    bold: true,
+                                    link: Some("https://example.com".into()),
+                                    ..InlineStyle::default()
+                                },
+                            }],
+                        },
+                        ExportBlock::ListItem {
+                            depth: 0,
+                            kind: ExportListKind::Bullet,
+                            inlines: vec![ExportInline::Text {
+                                text: "Alert item".into(),
+                                style: InlineStyle::default(),
+                            }],
+                        },
+                    ],
+                },
+            ],
+        }],
+    };
+    let bytes = export_docx(&ir).unwrap();
+    let mut zip = ZipArchive::new(Cursor::new(bytes)).unwrap();
+    let mut xml = String::new();
+    zip.by_name("word/document.xml")
+        .unwrap()
+        .read_to_string(&mut xml)
+        .unwrap();
+
+    assert!(
+        xml.contains("w:shd") && xml.contains("FEF9C3"),
+        "expected yellow run shading"
+    );
+    assert!(
+        !xml.contains("<w:highlight"),
+        "expected no invalid OOXML w:highlight hex tag"
+    );
+    assert!(xml.contains("Bold Link"), "expected alert paragraph text");
+    assert!(xml.contains("w:hyperlink"), "expected hyperlink in alert");
+    assert!(xml.contains("<w:b"), "expected bold run inside alert");
+    assert!(xml.contains("Alert item"), "expected alert list item");
+}
+
+#[cfg(feature = "pdf")]
+#[test]
+fn pdf_export_handles_linebreaks_leading_markers_bmp_and_corrupt_images() {
+    use lotype_core::Align;
+    use lotype_export::ir::{
+        ExportBlock, ExportDoc, ExportInline, ExportListKind, ExportSection, InlineStyle,
+    };
+
+    let mut bmp = Vec::new();
+    image::RgbImage::new(16, 12)
+        .write_to(&mut Cursor::new(&mut bmp), image::ImageFormat::Bmp)
+        .unwrap();
+
+    let ir = ExportDoc {
+        title: "PDF Edge Cases".into(),
+        metadata: None,
+        options: ExportOptions::default(),
+        sections: vec![ExportSection {
+            title: "PDF Edge Cases".into(),
+            metadata: None,
+            blocks: vec![
+                ExportBlock::Heading {
+                    level: 2,
+                    align: Align::Left,
+                    inlines: vec![
+                        ExportInline::Text {
+                            text: "Title".into(),
+                            style: InlineStyle::default(),
+                        },
+                        ExportInline::LineBreak,
+                        ExportInline::Text {
+                            text: ";subtitle".into(),
+                            style: InlineStyle::default(),
+                        },
+                    ],
+                },
+                ExportBlock::ListItem {
+                    depth: 2,
+                    kind: ExportListKind::Bullet,
+                    inlines: vec![
+                        ExportInline::Text {
+                            text: "Line one".into(),
+                            style: InlineStyle::default(),
+                        },
+                        ExportInline::LineBreak,
+                        ExportInline::Text {
+                            text: "Line two".into(),
+                            style: InlineStyle::default(),
+                        },
+                    ],
+                },
+                ExportBlock::Paragraph {
+                    depth: 0,
+                    align: Align::Left,
+                    text_color: None,
+                    bg_color: None,
+                    inlines: vec![ExportInline::Text {
+                        text: "= Not a heading".into(),
+                        style: InlineStyle::default(),
+                    }],
+                },
+                ExportBlock::Paragraph {
+                    depth: 0,
+                    align: Align::Left,
+                    text_color: None,
+                    bg_color: None,
+                    inlines: vec![ExportInline::Text {
+                        text: "- Not a list".into(),
+                        style: InlineStyle::default(),
+                    }],
+                },
+                ExportBlock::Paragraph {
+                    depth: 0,
+                    align: Align::Left,
+                    text_color: None,
+                    bg_color: None,
+                    inlines: vec![ExportInline::Text {
+                        text: "+ Not a list".into(),
+                        style: InlineStyle::default(),
+                    }],
+                },
+                ExportBlock::Paragraph {
+                    depth: 0,
+                    align: Align::Left,
+                    text_color: None,
+                    bg_color: None,
+                    inlines: vec![ExportInline::Text {
+                        text: "1. Not an enum".into(),
+                        style: InlineStyle::default(),
+                    }],
+                },
+                ExportBlock::Image {
+                    caption: "BMP photo".into(),
+                    url: "lotype://asset/photo.bmp".into(),
+                    bytes: Some((bmp, "bmp".into())),
+                },
+                ExportBlock::Image {
+                    caption: "Bad bytes".into(),
+                    url: "lotype://asset/../../evil.png".into(),
+                    bytes: Some((b"not-an-image".to_vec(), "../png".into())),
+                },
+            ],
+        }],
+    };
+    let bytes = lotype_export::export_pdf(&ir).unwrap();
+    assert!(bytes.starts_with(b"%PDF-"), "expected PDF header");
+}
