@@ -1,0 +1,9 @@
+erDiagram
+  WORKSPACE ||--o{ PAGE : contains
+  PAGE ||--o{ PAGE : parent_of
+  PAGE ||--o{ BACKLINK : links_to
+  PAGE {
+    string page_id
+    string title
+    boolean favorite
+  }

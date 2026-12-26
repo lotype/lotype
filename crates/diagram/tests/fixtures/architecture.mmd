@@ -1,0 +1,34 @@
+flowchart TD
+  subgraph SDK["Lotype SDK"]
+    CORE["lotype-core (Loro CRDT)"]
+    UI["lotype-ui (GPUI)"]
+    CODE["lotype-code"]
+    DIAG["lotype-diagram"]
+    MATH["lotype-math"]
+    STORE["lotype-storage (SQLite)"]
+    SRV["lotype-server (Axum WS)"]
+    AI["lotype-ai"]
+  end
+  APP["lotype-app (Desktop)"]
+  WS["lotype-workspace"]
+  EXP["lotype-export"]
+
+  UI --> CORE
+  UI --> AI
+  UI --> STORE
+  CODE --> CORE
+  CODE --> UI
+  DIAG --> CORE
+  DIAG --> UI
+  MATH --> CORE
+  MATH --> UI
+  SRV --> CORE
+  SRV --> STORE
+  WS --> CORE
+  WS --> STORE
+  EXP --> CORE
+  EXP --> DIAG
+  EXP --> MATH
+  APP --> UI
+  APP --> WS
+  APP --> EXP

@@ -1,0 +1,9 @@
+stateDiagram-v2
+  [*] --> UserInput
+  UserInput --> Thinking : prompt
+  Thinking --> Writing : tool_call
+  Writing --> Reviewing : done
+  Thinking --> Error : fail
+  Error --> Thinking : retry
+  Reviewing --> Closed : accept
+  Reviewing --> UserInput : follow_up

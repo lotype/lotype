@@ -1,0 +1,12 @@
+sequenceDiagram
+  participant A as Client A
+  participant R as lotype-server
+  participant S as DocStore
+  participant B as Client B
+
+  A->>R: Version
+  R-->>A: Update
+  A->>R: Update (local edit)
+  R->>S: append_update
+  S-->>R: ok
+  R-->>B: Update (relay export)

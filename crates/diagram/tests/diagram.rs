@@ -276,3 +276,53 @@ fn selection_toolbar_policy_hides_toolbar_in_diagrams() {
         Pos::new(diagram, 5)
     ));
 }
+
+#[test]
+fn renders_external_mermaid_fixtures_and_round_trips_markdown() {
+    let fixtures = [
+        (
+            "architecture.mmd",
+            Kind::Flowchart,
+            include_str!("fixtures/architecture.mmd"),
+        ),
+        (
+            "sequence.mmd",
+            Kind::Sequence,
+            include_str!("fixtures/sequence.mmd"),
+        ),
+        (
+            "er_model.mmd",
+            Kind::Er,
+            include_str!("fixtures/er_model.mmd"),
+        ),
+        (
+            "state_machine.mmd",
+            Kind::State,
+            include_str!("fixtures/state_machine.mmd"),
+        ),
+    ];
+    let schema = extend_schema(Schema::builtin());
+
+    for (name, expected_kind, raw) in fixtures {
+        let source = raw.trim();
+        assert_eq!(detect_type(source), Some(expected_kind), "{name}");
+        assert_eq!(validate(source).unwrap(), expected_kind, "{name}");
+
+        let drawing = render_svg(source).unwrap_or_else(|e| panic!("{name}: {e:?}"));
+        assert_eq!(drawing.kind, expected_kind, "{name}");
+        assert!(drawing.svg.starts_with("<svg"), "{name}");
+        assert!(drawing.svg.ends_with("</svg>"), "{name}");
+        assert!(drawing.width > 0.0 && drawing.height > 0.0, "{name}");
+
+        let fenced = format_fenced_mermaid(source);
+        let mut doc = Document::new(schema.clone());
+        let ids = doc.insert_markdown(None, 0, &fenced).unwrap();
+        assert_eq!(ids.len(), 1, "{name}");
+        assert_eq!(doc.block_type(ids[0]).unwrap(), BLOCK_TYPE, "{name}");
+        assert_eq!(
+            block_source(&doc, ids[0]).as_deref(),
+            Some(source),
+            "{name}"
+        );
+    }
+}
