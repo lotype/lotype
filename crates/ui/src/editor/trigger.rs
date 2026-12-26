@@ -79,8 +79,10 @@ pub(crate) struct InlineTrigger {
 pub(crate) struct TriggerState {
     pub(super) triggers: Vec<InlineTrigger>,
     highlighted: usize,
-    active: Option<(usize, BlockId, String)>,
-    dismissed: Option<(usize, BlockId)>,
+    active: Option<(usize, BlockId, usize, String)>,
+    /// `(trigger_idx, block_id, prefix_ordinal)` dismissed via Escape until
+    /// the caret leaves that specific unclosed trigger occurrence.
+    dismissed: Option<(usize, BlockId, usize)>,
     place: Placement,
     scroll: ScrollHandle,
 }
@@ -98,8 +100,12 @@ impl EditorView {
         suggest: impl Fn(&str) -> Vec<InlineTriggerItem> + 'static,
         on_accept: impl Fn(&mut Editor, &InlineTriggerQuery, &InlineTriggerItem) + 'static,
     ) -> Self {
+        let prefix = prefix.into();
+        if prefix.is_empty() {
+            return self;
+        }
         self.triggers.triggers.push(InlineTrigger {
-            prefix: prefix.into(),
+            prefix,
             closing,
             suggest: Rc::new(suggest),
             on_accept: Rc::new(on_accept),
@@ -147,10 +153,53 @@ impl EditorView {
         cx.notify();
     }
 
+    /// Returns whether a previously Escape-dismissed trigger occurrence is
+    /// still the active unclosed trigger right before the caret.
+    fn is_dismissed_occurrence_active(&self, idx: usize, block: BlockId, ordinal: usize) -> bool {
+        if self.composition.is_some() {
+            return false;
+        }
+        let Some(Selection::Text { anchor, head }) = self.editor.selection() else {
+            return false;
+        };
+        if anchor != head || head.block != block {
+            return false;
+        }
+        let doc = self.editor.document();
+        if doc.role(head.block) == Role::Code {
+            return false;
+        }
+        let Some(trigger) = self.triggers.triggers.get(idx) else {
+            return false;
+        };
+        let Ok(text) = doc.text(head.block) else {
+            return false;
+        };
+        let Some(before) = text.get(..head.offset) else {
+            return false;
+        };
+        let Some(start) = before.rfind(&trigger.prefix) else {
+            return false;
+        };
+        if before[..start].matches(&trigger.prefix).count() != ordinal {
+            return false;
+        }
+        let query_str = &before[start + trigger.prefix.len()..];
+        if query_str.contains('\n') {
+            return false;
+        }
+        if let Some(closing) = &trigger.closing
+            && query_str.contains(closing.as_str())
+        {
+            return false;
+        }
+        true
+    }
+
     /// Finds the active inline trigger match right before the caret.
     pub(super) fn trigger_match(
         &self,
-    ) -> Option<(usize, InlineTriggerQuery, Vec<InlineTriggerItem>)> {
+    ) -> Option<(usize, usize, InlineTriggerQuery, Vec<InlineTriggerItem>)> {
         if self.composition.is_some() || self.triggers.triggers.is_empty() {
             return None;
         }
@@ -167,12 +216,13 @@ impl EditorView {
         let text = doc.text(head.block).ok()?;
         let before = text.get(..head.offset)?;
         for (idx, trigger) in self.triggers.triggers.iter().enumerate() {
-            if self.triggers.dismissed == Some((idx, head.block)) {
-                continue;
-            }
             let Some(start) = before.rfind(&trigger.prefix) else {
                 continue;
             };
+            let ordinal = before[..start].matches(&trigger.prefix).count();
+            if self.triggers.dismissed == Some((idx, head.block, ordinal)) {
+                continue;
+            }
             let query_str = &before[start + trigger.prefix.len()..];
             if query_str.contains('\n') {
                 continue;
@@ -189,7 +239,7 @@ impl EditorView {
             };
             let items = (trigger.suggest)(&query.query);
             if !items.is_empty() {
-                return Some((idx, query, items));
+                return Some((idx, ordinal, query, items));
             }
         }
         None
@@ -197,7 +247,7 @@ impl EditorView {
 
     /// Handles navigation and accept keys when an inline trigger popup is open.
     pub(super) fn trigger_key(&mut self, name: &str) -> bool {
-        let Some((idx, query, items)) = self.trigger_match() else {
+        let Some((idx, ordinal, query, items)) = self.trigger_match() else {
             return false;
         };
         let count = items.len();
@@ -206,7 +256,7 @@ impl EditorView {
             "ArrowDown" => self.highlight_trigger((highlighted + 1) % count),
             "ArrowUp" => self.highlight_trigger((highlighted + count - 1) % count),
             "Enter" | "Tab" => self.accept_trigger(idx, &query, &items[highlighted]),
-            "Escape" => self.triggers.dismissed = Some((idx, query.block)),
+            "Escape" => self.triggers.dismissed = Some((idx, query.block, ordinal)),
             _ => return false,
         }
         true
@@ -230,21 +280,19 @@ impl EditorView {
     }
 
     pub(super) fn place_trigger_menu(&mut self) {
+        if let Some((idx, block, ordinal)) = self.triggers.dismissed
+            && !self.is_dismissed_occurrence_active(idx, block, ordinal)
+        {
+            self.triggers.dismissed = None;
+        }
         let matched = self.trigger_match();
         let target = matched
             .as_ref()
-            .and_then(|(_, q, _)| self.caret_bounds(Pos::new(q.block, q.range.start)));
+            .and_then(|(_, _, q, _)| self.caret_bounds(Pos::new(q.block, q.range.start)));
         self.triggers.place.update(target);
         let key = matched
             .as_ref()
-            .map(|(idx, q, _)| (*idx, q.block, q.query.clone()));
-        let same_block = key
-            .as_ref()
-            .map(|(idx, block, _)| (*idx, *block))
-            .is_some_and(|pair| self.triggers.dismissed == Some(pair));
-        if !same_block {
-            self.triggers.dismissed = None;
-        }
+            .map(|(idx, ordinal, q, _)| (*idx, q.block, *ordinal, q.query.clone()));
         if self.triggers.active != key {
             self.triggers.active = key;
             self.triggers.highlighted = 0;
@@ -260,7 +308,7 @@ impl EditorView {
         if !self.focus.is_focused(window) {
             return None;
         }
-        let (idx, query, items) = self.trigger_match()?;
+        let (idx, _, query, items) = self.trigger_match()?;
         let at = self.triggers.place.get(window)?;
         let highlighted = self.triggers.highlighted.min(items.len() - 1);
         let muted = cx.theme().muted_foreground;
