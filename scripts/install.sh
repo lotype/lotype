@@ -87,17 +87,32 @@ if [ -n "$FROM_FILE" ]; then
 else
   TARGET="${TARGET_ARCH}-${TARGET_OS}"
   ARCHIVE="lotype-${TARGET}.tar.gz"
-  if [ "$VERSION" = "latest" ]; then
-    BASE_URL="https://github.com/${REPO}/releases/latest/download"
-  else
-    BASE_URL="https://github.com/${REPO}/releases/download/${VERSION}"
-  fi
-
   TMP_DIR="$(mktemp -d)"
   trap 'rm -rf "$TMP_DIR"' EXIT
 
-  echo "Downloading ${BASE_URL}/${ARCHIVE}..."
-  curl -fsSL "${BASE_URL}/${ARCHIVE}" -o "${TMP_DIR}/${ARCHIVE}"
+  if [ "$VERSION" = "latest" ]; then
+    BASE_URL="https://github.com/${REPO}/releases/latest/download"
+    echo "Downloading ${BASE_URL}/${ARCHIVE}..."
+    if ! curl -fsSL "${BASE_URL}/${ARCHIVE}" -o "${TMP_DIR}/${ARCHIVE}" 2>/dev/null; then
+      # GitHub's /releases/latest skips pre-releases; fall back to the newest tagged release.
+      RESOLVED_TAG="$(curl -fsSL "https://api.github.com/repos/${REPO}/releases?per_page=1" \
+        | sed -n 's/.*"tag_name":[[:space:]]*"\([^"]*\)".*/\1/p' \
+        | head -n 1)"
+      case "$RESOLVED_TAG" in
+        ''|*[!A-Za-z0-9._+-]*)
+          echo "No valid GitHub Release found for ${REPO}." >&2
+          exit 1
+          ;;
+      esac
+      BASE_URL="https://github.com/${REPO}/releases/download/${RESOLVED_TAG}"
+      echo "No stable release yet; downloading pre-release ${BASE_URL}/${ARCHIVE}..."
+      curl -fsSL "${BASE_URL}/${ARCHIVE}" -o "${TMP_DIR}/${ARCHIVE}"
+    fi
+  else
+    BASE_URL="https://github.com/${REPO}/releases/download/${VERSION}"
+    echo "Downloading ${BASE_URL}/${ARCHIVE}..."
+    curl -fsSL "${BASE_URL}/${ARCHIVE}" -o "${TMP_DIR}/${ARCHIVE}"
+  fi
 
   if [ "$SKIP_CHECKSUM" -eq 1 ]; then
     echo "Warning: skipping SHA-256 checksum verification (--skip-checksum)." >&2
