@@ -38,6 +38,26 @@ impl SqliteStore {
         Ok(Self(Arc::new(Mutex::new(db))))
     }
 
+    /// Atomically replaces all stored rows of `doc` with `parts` inside a single
+    /// `IMMEDIATE` transaction.
+    pub async fn replace_parts(&self, doc: &DocId, parts: &[Vec<u8>]) -> Result<(), StoreError> {
+        let (doc, parts) = (doc.as_str().to_owned(), parts.to_vec());
+        self.run(move |db| {
+            let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            tx.execute("DELETE FROM lotype_updates WHERE doc = ?1", [&doc])?;
+            {
+                let mut stmt =
+                    tx.prepare("INSERT INTO lotype_updates (doc, bytes) VALUES (?1, ?2)")?;
+                for part in &parts {
+                    stmt.execute(params![&doc, part])?;
+                }
+            }
+            tx.commit()?;
+            Ok(())
+        })
+        .await
+    }
+
     /// SQLite blocks, so it runs where blocking is allowed.
     async fn run<T: Send + 'static>(
         &self,
@@ -161,6 +181,41 @@ mod tests {
                 .await
                 .expect("queued SQLite operation did not finish after releasing the first worker")
                 .unwrap();
+        });
+    }
+
+    #[test]
+    fn replace_parts_atomically_replaces_prior_updates() {
+        use crate::{DocId, DocStore};
+
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let store = SqliteStore::open(":memory:").unwrap();
+            let doc = DocId::new("page:1");
+            store.append_update(&doc, b"old-1").await.unwrap();
+            store.append_update(&doc, b"old-2").await.unwrap();
+            store.append_update(&doc, b"old-3").await.unwrap();
+
+            let replacement = vec![b"snap-1".to_vec(), b"wait-1".to_vec()];
+            store.replace_parts(&doc, &replacement).await.unwrap();
+
+            let guard = store.0.lock().await;
+            let rows: Vec<Vec<u8>> = guard
+                .prepare("SELECT bytes FROM lotype_updates WHERE doc = ?1 ORDER BY id")
+                .unwrap()
+                .query_map([doc.as_str()], |r| r.get(0))
+                .unwrap()
+                .collect::<Result<_, _>>()
+                .unwrap();
+            assert_eq!(rows, replacement);
+            drop(guard);
+
+            // Empty replacement removes all stored rows for the doc.
+            store.replace_parts(&doc, &[]).await.unwrap();
+            assert!(store.load(&doc).await.unwrap().is_empty());
         });
     }
 }
