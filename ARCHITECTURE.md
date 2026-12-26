@@ -24,7 +24,7 @@ Status: **alpha**. License: **MIT OR Apache-2.0**.
 
 | | |
 | :--- | :--- |
-| **Product** | An SDK intended for crates.io; the alpha workspace is not published yet. The in-house editor is the intended first consumer. |
+| **Product** | An SDK published on crates.io (9 crates at `v0.1.0-alpha.1`). `lotype-workspace`, `lotype-export`, and the reference desktop app (`lotype-app`) stay `publish = false`. |
 | **First-release consumers** | Rust/GPUI applications on macOS |
 | **First-release platform** | macOS only: Intel (`x86_64`) and Apple Silicon (`aarch64`). The reference app is planned as a universal binary. |
 | **First-release features** | Realtime collaboration, cross-block text selection, nested blocks, tables (no merged cells), AI (inline writing, selection suggestions, and whole-document chat) |
@@ -83,27 +83,38 @@ Workspace members today:
 | `lotype-code` | Code blocks with language/title metadata, Tree-sitter highlighting, JS/TS Twoslash directives (`^?`, `^|`, `@errors`, `@noErrors`, `@filename`, `---cut---`), built-in & stdio LSP semantic analysis, and folded GPUI preview (`gpui` feature) | `core`, `serde_json`, optional `ui`, `gpui-pre`, `gpui-component`, `tree-sitter` |
 | `lotype-diagram` | Mermaid diagram blocks (` ```mermaid `) rendered natively via `bezel-mermaid` with GPUI `ParsedSvg` Retina rasterization, theme-reactive colors, zoom controls, live-edit card with stale preview, and 2-way fenced Copy/Paste (`gpui` feature) | `core`, `bezel-mermaid`, optional `ui`, `gpui-pre`, `gpui-component` |
 | `lotype-math` | Block (`$$...$$` / ` ```math `) and inline (`$...$`) LaTeX equations with KaTeX typesetting (`katex-rs` + `katex-native`), custom macros, SVG export, and native GPUI vector views with baseline alignment & live preview (`gpui` feature) | `core`, `katex-native`, optional `ui`, `gpui-pre`, `gpui-component` |
+| `lotype-workspace` | *(internal, `publish = false`)* Headless workspace bundle manager, Loro manifest, `page_link` wikilinks, SQLite WAL FTS5 & backlinks index, one-way `.md` mirror/import | `core`, `storage`, `rusqlite`, `tokio` |
+| `lotype-export` | *(internal, `publish = false`)* Lossless IR exporter built directly from `lotype-core::Document` with DOCX (`docx-rs`) and embedded Typst PDF (`pdf` feature) | `core`, `diagram`, `math`, `docx-rs`, `image`, optional `typst` |
+| `lotype-app` | *(internal, `publish = false`, `lotype` binary)* Native GPUI desktop notes app wiring Tokio, OS secret store abstraction, OpenAI-compatible AI, and the workspace shell | `ui`, `code`, `diagram`, `math`, `ai`, `storage`, `workspace`, `export`, `gpui-pre`, `gpui-component`, `reqwest`, `keyring` |
 
 Planned and not yet workspace members:
 
 | Crate | Role | Milestone |
 | :--- | :--- | :--- |
-| `lotype-workspace` | Headless `.lotypews/` bundle manager, Loro manifest, `page_link` wikilinks, SQLite WAL FTS5 & backlinks index, one-way `.md` mirror/import | 7a |
-| `lotype-export` | Lossless IR exporter built directly from `lotype-core::Document` with DOCX (`docx-rs`) and embedded Typst PDF (`pdf` feature) | 7a |
-| `lotype-app` (`lotype` binary) | Native GPUI desktop notes app wiring Tokio, OS secret store abstraction, OpenAI-compatible AI, and the workspace shell | 7a |
+| `lotype-client` | Realtime WebSocket sync client connecting `lotype-app` to `lotype-server` with peer cursors/selections and presence | 7b |
 
 All dependencies point towards `core`. `core` never depends on GPUI, Tokio or any OS API.
 
 ```mermaid
 flowchart TD
+    APP["lotype-app<br/>Desktop notes app (binary)"]
+    WS["lotype-workspace<br/>Bundle • manifest • FTS5"]
+    EXP["lotype-export<br/>DOCX • Typst PDF"]
     CODE["lotype-code<br/>Twoslash • optional GPUI Tree-sitter"]
+    DIAG["lotype-diagram<br/>bezel-mermaid • optional GPUI"]
+    MATH["lotype-math<br/>KaTeX • optional GPUI"]
     UI["lotype-ui<br/>GPUI • gpui-component"]
     SERVER["lotype-server<br/>Axum WebSocket"]
     STORAGE["lotype-storage<br/>DocStore • optional SQLite"]
     AI["lotype-ai<br/>LlmProvider • private draft • replay"]
     CORE["lotype-core<br/>Loro • WYSIWYM • collaboration"]
 
+    APP --> UI & CODE & DIAG & MATH & WS & EXP & AI & STORAGE & CORE
+    EXP --> CORE & DIAG & MATH
+    WS --> CORE & STORAGE
     CODE --> CORE & UI
+    DIAG --> CORE & UI
+    MATH --> CORE & UI
     UI --> CORE & AI & STORAGE
     SERVER --> CORE & STORAGE
     STORAGE --> CORE
@@ -358,7 +369,7 @@ State machine (`AiState`): `user-input → thinking → writing → reviewing �
 | :--- | :--- | :--- |
 | Core | Commands, split/merge, marks, undo, Markdown | `cargo test`; document builders and explicit assertions |
 | Convergence | N peers apply random ops and sync in random order; they must end identical and keep schema invariants | `proptest` |
-| Fixtures | External input kept when needed under `crates/<crate>/tests/fixtures/<scope>/`; Mermaid and LaTeX fixtures are not yet present | `cargo test` |
+| Fixtures | External input kept under `crates/<crate>/tests/fixtures/` (relay poison update, Mermaid `.mmd` diagrams in `crates/diagram/tests/fixtures/`, and LaTeX `.tex` equations in `crates/math/tests/fixtures/`) | `cargo test` |
 | UI headless | Typing, shortcuts, cross-block mouse selection, menus. IME is driven by calling `EntityInputHandler` directly, because `simulate_input` only sends keystrokes | `#[gpui::test]` + `VisualTestContext` |
 | Visual regression | Comparing headless GPU canvas screenshots against golden baselines (`lotype_ui::test_support::{VisualHarness, CompareConfig}` + `crates/ui/tests/visual.rs`) | Local macOS Metal (`cargo test -p lotype-ui --test visual -- --ignored`; update with `LOTYPE_UPDATE_VISUALS=1`) |
 | Collaboration E2E | In-process Axum server with two WebSocket clients | `tokio::test` |
@@ -384,16 +395,17 @@ The convergence tests use internal helpers and strategies. The SDK does not expo
 
 ### 8.2 CI
 
-CI runs on Linux. `core`, `storage`, `server` and `ai` do not depend on GPUI. UI tests run locally on macOS.
+CI runs on Linux. `core`, `storage`, `server`, `ai`, `workspace`, and `export` do not depend on GPUI. UI and desktop app tests run locally on macOS.
 
 ```text
 cargo fmt --all --check
-cargo clippy --workspace --exclude lotype-ui --all-targets -- -D warnings
-cargo test   --workspace --exclude lotype-ui
+cargo clippy --workspace --exclude lotype-ui --exclude lotype-app --all-targets -- -D warnings
+cargo test   --workspace --exclude lotype-ui --exclude lotype-app
+RUSTDOCFLAGS="-D warnings" cargo doc --workspace --exclude lotype-ui --exclude lotype-app --no-deps
 find crates -name '*.rs' -exec wc -l {} + | awk '$2 != "total" && $1 > 600 { print; bad = 1 } END { exit bad }'
 ```
 
-Local builds and CI use the same toolchain, pinned in `rust-toolchain.toml` (Rust 1.100.0, with rustfmt and clippy); CI installs it with `rustup toolchain install`. Run `cargo clippy` and `cargo test` for the whole workspace locally before pushing. Separate CI jobs check commit messages with `committed`, check non-UI crates on Rust 1.90, and run `cargo deny check` against `deny.toml` for advisories, licenses, and dependency sources. `cargo-semver-checks` and `cargo publish --dry-run` are planned before the first crate is published.
+Local builds and CI use the same toolchain, pinned in `rust-toolchain.toml` (Rust 1.100.0, with rustfmt and clippy); CI installs it with `rustup toolchain install`. Run `cargo clippy` and `cargo test` for the whole workspace locally before pushing. Separate CI jobs check commit messages with `committed`, check non-UI/non-Typst crates on Rust 1.90 (`--exclude lotype-ui --exclude lotype-app --exclude lotype-export`), run `cargo deny check` against `deny.toml` for advisories, licenses, and dependency sources, and run `cargo semver-checks check-release` for headless published crates (`lotype-core`, `lotype-storage`, `lotype-ai`, `lotype-server`). Tag pushes matching `v*` run `.github/workflows/release.yml`, packaging macOS `aarch64-apple-darwin` and `x86_64-apple-darwin` archives with `Lotype.icns` and `.sha256` checksums matching `scripts/install.sh`. The 9 SDK crates are published on crates.io at `v0.1.0-alpha.1` (verified via `cargo publish --dry-run`).
 
 ---
 
@@ -405,7 +417,9 @@ Selected paths in the current workspace:
 lotype/
 ├── Cargo.toml
 ├── ARCHITECTURE.md
+├── .github/workflows/      # ci.yml (test, commits, deny, msrv, semver), release.yml (macOS archives)
 ├── assets/                 # Project branding
+├── scripts/install.sh      # Single-binary installer with mandatory SHA-256 verification
 ├── porting/                # Local-only reading material (gitignored): JS packages + Rust sources
 └── crates/
     ├── core/src/
@@ -461,6 +475,7 @@ lotype/
     │   ├── editor/slash.rs # The slash menu
     │   ├── editor/toolbar.rs # The formatting toolbar
     │   ├── editor/toolbar_menus.rs # Its block type and color dropdowns
+    │   ├── editor/trigger.rs # Inline triggers (e.g. `[[` wikilink popup)
     │   ├── icons.rs        # Lucide icons built in from assets/icons
     │   ├── editor/link.rs  # The link field and toolbar
     │   ├── editor/side_menu.rs # Add a block, select it, drag it
@@ -472,9 +487,13 @@ lotype/
     ├── ui/assets/icons/    # Lucide SVG icons
     ├── ui/examples/editor.rs # Local editor demo, not the reference app
     ├── lotype/src/lib.rs   # Umbrella crate: feature-gated re-exports of workspace crates
-    ├── math/src/           # lib.rs, engine.rs (KaTeX + SVG), fonts.rs, render.rs (GPUI vector canvas), card.rs, view.rs, popover.rs
+    ├── diagram/src/        # lib.rs, engine.rs, host.rs, render.rs, card.rs, fullscreen.rs, view.rs; tests/fixtures/
+    ├── math/src/           # lib.rs, engine.rs (KaTeX + SVG), fonts.rs, render.rs (GPUI vector canvas), card.rs, view.rs, popover.rs; tests/fixtures/
     ├── server/src/         # router.rs (the WebSocket and its clients), room.rs, auth.rs; tests/relay.rs, failures.rs
     ├── storage/src/        # lib.rs (DocId, DocStore, merge), tracker.rs (SaveTracker), autosave.rs (Tokio AutoSaver), sqlite.rs
+    ├── workspace/src/      # bundle.rs, index.rs (FTS5/backlinks), manifest.rs, markdown_io.rs, wikilink.rs, workspace.rs
+    ├── export/src/         # ir.rs, docx.rs, pdf.rs (embedded Typst)
+    ├── app/src/            # main.rs, icons.rs, prefs.rs, ai/, platform/, shell/
     ├── code/src/           # languages.rs, lines.rs, analyzer.rs, twoslash.rs (+ directives.rs),
     │                       # infer.rs (+ builtins.rs), lsp.rs, highlight.rs (+ cards.rs), view.rs (+ header.rs)
     └── ai/src/             # provider.rs, session.rs, store.rs, context.rs, tools.rs,
@@ -496,21 +515,22 @@ exclude = ["porting"]
 
 ## 10. Milestones
 
-The numbered roadmap tracks the first release. The implementation through 6c is in the workspace; manual release checks are still pending. Milestone 7 is planned. The renderer crates in [§2](#2-crates) are not yet assigned to a milestone.
+The numbered roadmap tracks the first release. Implementation through **7a** (plus the `lotype-code`, `lotype-diagram`, and `lotype-math` renderer crates) is in `main` and published at `v0.1.0-alpha.1` (9 SDK crates on crates.io); manual release verification checks are still pending. Milestone **7b** is the remaining planned milestone.
 
-| # | Milestone | Verified by |
-| :--- | :--- | :--- |
-| 1 | core: blocks, text, marks, split/merge, cross-block ops, undo, builders | `cargo test` (CI) |
-| 2 | core: update export/import, multi-peer convergence including grid tables, positions that survive remote edits, read-time schema tolerance, change notifications for the UI, input rules, paste rules and keymap, slash menu items, Markdown in/out | `proptest`, `cargo test` (CI) |
-| 3 | ui: single-block text (cursor, selection, `TextRun`, clipboard, IME, inline atoms) | `EditorTestContext` + manual IME |
-| 4 | ui: canvas, cross-block selection, menus, toolbar, side menu, nested blocks | `#[gpui::test]` |
-| 5 | server + storage: WebSocket relay, `Authorizer`, `DocStore`, collaborator cursors | `tokio::test` E2E |
-| 6 | ui: tables | `#[gpui::test]` + convergence |
-| 6a | ai headless: session, tools, partial streaming, private draft, replay on accept, and conflict checks | `MockProvider` and acceptance regression tests (CI) |
-| 6b | ui: inline writing prompt, selection suggestions, whole-document chat, read-only review, and AI cursor shared through presence | `EditorTestContext` + `MockProvider`; relay E2E for AI presence |
-| 6c | performance: what editing a large document costs, measured and held to limits; a run of blocks placed without reading its siblings; the relay's imports and exports off the runtime's threads; and what a client lacks sent in parts | `cargo bench -p lotype-core` against the limits below; E2E for a large document |
-| 7a | Local desktop notes app (`lotype` single binary via `curl`, macOS first / Linux-ready): `.lotypews/` multi-workspace bundle, Loro manifest, wikilinks/backlinks, SQLite FTS5, built-in properties, Trash, one-way `.md` mirror/import, DOCX/PDF export (`lotype-export`), OpenAI-compatible AI + Keychain, and familiar shell shortcuts | Automated tests + manual checklist |
-| 7b | Realtime collaboration client (`lotype-client`, WebSocket to `lotype-server`) and collaboration UI (login, share page, peer cursors/selections) | Manual checklist |
+| # | Milestone | Status | Verified by |
+| :--- | :--- | :--- | :--- |
+| 1 | core: blocks, text, marks, split/merge, cross-block ops, undo, builders | Done (code & tests) | `cargo test` (CI) |
+| 2 | core: update export/import, multi-peer convergence including grid tables, positions that survive remote edits, read-time schema tolerance, change notifications for the UI, input rules, paste rules and keymap, slash menu items, Markdown in/out | Done (code & tests) | `proptest`, `cargo test` (CI) |
+| 3 | ui: single-block text (cursor, selection, `TextRun`, clipboard, IME, inline atoms) | Done (manual IME pending) | `EditorTestContext` + manual IME |
+| 4 | ui: canvas, cross-block selection, menus, toolbar, side menu, nested blocks | Done (code & tests) | `#[gpui::test]` |
+| 5 | server + storage: WebSocket relay, `Authorizer`, `DocStore`, collaborator cursors | Done (code & tests) | `tokio::test` E2E |
+| 6 | ui: tables | Done (code & tests) | `#[gpui::test]` + convergence |
+| 6a | ai headless: session, tools, partial streaming, private draft, replay on accept, and conflict checks | Done (code & tests) | `MockProvider` and acceptance regression tests (CI) |
+| 6b | ui: inline writing prompt, selection suggestions, whole-document chat, read-only review, and AI cursor shared through presence | Done (code & tests) | `EditorTestContext` + `MockProvider`; relay E2E for AI presence |
+| 6c | performance: what editing a large document costs, measured and held to limits; a run of blocks placed without reading its siblings; the relay's imports and exports off the runtime's threads; and what a client lacks sent in parts | Done (code & tests) | `cargo bench -p lotype-core` against the limits below; E2E for a large document |
+| 6d | rich block extensions: `lotype-code` (Tree-sitter, Twoslash, LSP), `lotype-diagram` (`bezel-mermaid` + `.mmd` fixtures), `lotype-math` (KaTeX + `.tex` fixtures) | Done (code & tests) | `cargo test`, `#[gpui::test]`, fixture tests |
+| 7a | Local desktop notes app (`lotype` single binary via `curl`, macOS first / Linux-ready): workspace bundle, Loro manifest, wikilinks/backlinks, SQLite FTS5, built-in properties, Trash, one-way `.md` mirror/import, DOCX/PDF export (`lotype-export`), OpenAI-compatible AI + Keychain, familiar shell shortcuts, and macOS release workflow | Done (manual checklist pending) | Automated tests + manual checklist |
+| 7b | Realtime collaboration client (`lotype-client`, WebSocket to `lotype-server`) and collaboration UI (login, share page, peer cursors/selections) | Planned | Manual checklist |
 
 **Limits (milestone 6c).** In a release build, on the 2015 MacBook Pro (Core i7-5557U) these were measured on, at 5,000 paragraphs: a typed character within 1 ms (0.03 ms), and a command within 50 ms (Enter 24 ms, a paste of 20 blocks 46 ms); and 4,000 blocks of Markdown read into the middle of 16,000 within 250 ms (82 ms, where it took about a second). `crates/core/benches/large.rs` measures them. The limits are ours, set where the editor still answers at once; nothing measures a frame of the view yet, which milestone 7's checklist does by hand.
 
