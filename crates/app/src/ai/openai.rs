@@ -3,15 +3,63 @@
 //! `async_channel` so GPUI's executor never polls Tokio sockets.
 
 use std::collections::HashMap;
+use std::time::Duration;
 
 use futures_util::StreamExt;
 use lotype_ai::{LlmError, LlmEvent, LlmProvider, LlmRequest, LlmStream, Role};
 use serde_json::{Value, json};
 
+/// Incremental UTF-8-safe byte buffer and SSE line parser so multi-byte
+/// UTF-8 sequences split across TCP chunks are never corrupted and trailing
+/// non-newline lines at EOF are still processed.
+#[derive(Default)]
+pub struct SseByteDecoder {
+    pending: Vec<u8>,
+    tracker: ToolCallTracker,
+}
+
+impl SseByteDecoder {
+    /// Appends a raw TCP chunk and returns events from all complete `\n`-delimited lines.
+    pub fn push_chunk(&mut self, chunk: &[u8]) -> Vec<Result<LlmEvent, LlmError>> {
+        self.pending.extend_from_slice(chunk);
+        let mut out = Vec::new();
+        while let Some(pos) = self.pending.iter().position(|&b| b == b'\n') {
+            let raw_line = self.pending[..pos]
+                .strip_suffix(b"\r")
+                .unwrap_or(&self.pending[..pos]);
+            let line = String::from_utf8_lossy(raw_line);
+            out.extend(parse_sse_line(&line, &mut self.tracker));
+            self.pending.drain(..=pos);
+        }
+        out
+    }
+
+    /// Flushes any remaining buffered bytes at stream EOF when the server omits a final `\n`.
+    pub fn finish(&mut self) -> Vec<Result<LlmEvent, LlmError>> {
+        if self.pending.is_empty() {
+            return Vec::new();
+        }
+        let raw = std::mem::take(&mut self.pending);
+        let trimmed = raw.strip_suffix(b"\r").unwrap_or(&raw);
+        let line = String::from_utf8_lossy(trimmed);
+        if line.trim().is_empty() {
+            return Vec::new();
+        }
+        parse_sse_line(&line, &mut self.tracker)
+    }
+}
 /// Tracks active tool-call IDs/names across partial SSE delta chunks.
 #[derive(Default)]
 pub struct ToolCallTracker {
     entries: HashMap<usize, (String, String)>,
+}
+
+struct AbortOnDrop(tokio::task::JoinHandle<()>);
+
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
 }
 
 /// Generic OpenAI-compatible provider (`POST {base_url}/chat/completions`).
@@ -31,9 +79,14 @@ impl OpenAiProvider {
         api_key: impl Into<String>,
         model: impl Into<String>,
     ) -> Self {
+        let client = reqwest::Client::builder()
+            .connect_timeout(Duration::from_secs(15))
+            .read_timeout(Duration::from_secs(90))
+            .build()
+            .unwrap_or_else(|_| reqwest::Client::new());
         Self {
             runtime,
-            client: reqwest::Client::new(),
+            client,
             base_url: base_url.into().trim().trim_end_matches('/').to_owned(),
             api_key: api_key.into(),
             model: model.into(),
@@ -49,7 +102,7 @@ impl LlmProvider for OpenAiProvider {
         let api_key = self.api_key.clone();
         let model = self.model.clone();
 
-        self.runtime.spawn(async move {
+        let handle = self.runtime.spawn(async move {
             let mut messages = Vec::with_capacity(request.messages.len() + 1);
             if !request.system.is_empty() {
                 messages.push(json!({ "role": "system", "content": request.system }));
@@ -109,8 +162,7 @@ impl LlmProvider for OpenAiProvider {
             }
 
             let mut byte_stream = resp.bytes_stream();
-            let mut pending = String::new();
-            let mut tracker = ToolCallTracker::default();
+            let mut decoder = SseByteDecoder::default();
 
             while let Some(chunk) = byte_stream.next().await {
                 if tx.is_closed() {
@@ -123,21 +175,29 @@ impl LlmProvider for OpenAiProvider {
                         return;
                     }
                 };
-                pending.push_str(&String::from_utf8_lossy(&bytes));
-                while let Some(pos) = pending.find('\n') {
-                    let line = pending[..pos].trim_end_matches('\r').to_owned();
-                    pending.drain(..=pos);
-                    for event in parse_sse_line(&line, &mut tracker) {
-                        match event {
-                            Ok(LlmEvent::Done) => {
-                                let _ = tx.send(Ok(LlmEvent::Done)).await;
+                for event in decoder.push_chunk(&bytes) {
+                    match event {
+                        Ok(LlmEvent::Done) => {
+                            let _ = tx.send(Ok(LlmEvent::Done)).await;
+                            return;
+                        }
+                        other => {
+                            if tx.send(other).await.is_err() {
                                 return;
                             }
-                            other => {
-                                if tx.send(other).await.is_err() {
-                                    return;
-                                }
-                            }
+                        }
+                    }
+                }
+            }
+            for event in decoder.finish() {
+                match event {
+                    Ok(LlmEvent::Done) => {
+                        let _ = tx.send(Ok(LlmEvent::Done)).await;
+                        return;
+                    }
+                    other => {
+                        if tx.send(other).await.is_err() {
+                            return;
                         }
                     }
                 }
@@ -145,9 +205,10 @@ impl LlmProvider for OpenAiProvider {
             let _ = tx.send(Ok(LlmEvent::Done)).await;
         });
 
-        Box::pin(futures_util::stream::unfold(rx, |rx| async move {
-            rx.recv().await.ok().map(|item| (item, rx))
-        }))
+        Box::pin(futures_util::stream::unfold(
+            (rx, AbortOnDrop(handle)),
+            |(rx, guard)| async move { rx.recv().await.ok().map(|item| (item, (rx, guard))) },
+        ))
     }
 }
 
@@ -193,7 +254,7 @@ pub fn parse_sse_line(
                 let entry = tracker
                     .entries
                     .entry(idx)
-                    .or_insert_with(|| (String::new(), String::new()));
+                    .or_insert_with(|| (format!("call_{idx}"), String::new()));
                 if let Some(id) = call.get("id").and_then(Value::as_str)
                     && !id.is_empty()
                 {
@@ -256,5 +317,73 @@ mod tests {
             parse_sse_line("data: [DONE]", &mut tracker),
             vec![Ok(LlmEvent::Done)]
         );
+    }
+
+    #[test]
+    fn preserves_multibyte_utf8_split_across_chunks_and_flushes_eof_tail() {
+        let mut decoder = SseByteDecoder::default();
+        let stream = concat!(
+            "data: {\"choices\":[{\"delta\":{\"content\":\"🚀 Halo — 日本語\"}}]}\r\n",
+            "data: {\"choices\":[{\"delta\":{\"content\":\"tail without newline\"}}]}"
+        );
+        let mut events = Vec::new();
+        // Feed 1 byte at a time so every 2-, 3-, and 4-byte UTF-8 sequence is split across chunks.
+        for byte in stream.as_bytes() {
+            events.extend(decoder.push_chunk(std::slice::from_ref(byte)));
+        }
+        events.extend(decoder.finish());
+        assert_eq!(
+            events,
+            vec![
+                Ok(LlmEvent::TextDelta("🚀 Halo — 日本語".into())),
+                Ok(LlmEvent::TextDelta("tail without newline".into())),
+            ]
+        );
+    }
+
+    #[test]
+    fn assigns_synthetic_ids_when_tool_calls_omit_id() {
+        let mut tracker = ToolCallTracker::default();
+        let first = r#"data: {"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"name":"edit_block","arguments":"{\"a\":1}"}}]}}]}"#;
+        let second = r#"data: {"choices":[{"delta":{"tool_calls":[{"index":1,"function":{"name":"edit_block","arguments":"{\"b\":2}"}}]}}]}"#;
+        assert_eq!(
+            parse_sse_line(first, &mut tracker),
+            vec![Ok(LlmEvent::ToolCallDelta {
+                id: "call_0".into(),
+                name: "edit_block".into(),
+                args_delta: "{\"a\":1}".into(),
+            })]
+        );
+        assert_eq!(
+            parse_sse_line(second, &mut tracker),
+            vec![Ok(LlmEvent::ToolCallDelta {
+                id: "call_1".into(),
+                name: "edit_block".into(),
+                args_delta: "{\"b\":2}".into(),
+            })]
+        );
+    }
+
+    #[test]
+    fn abort_on_drop_cancels_spawned_stream_task() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .unwrap();
+        rt.block_on(async {
+            let (dropped_tx, dropped_rx) = tokio::sync::oneshot::channel::<()>();
+            let handle = tokio::spawn(async move {
+                let _signal = dropped_tx;
+                std::future::pending::<()>().await;
+            });
+            let (_tx, rx) = async_channel::unbounded::<Result<LlmEvent, LlmError>>();
+            let stream: LlmStream = Box::pin(futures_util::stream::unfold(
+                (rx, AbortOnDrop(handle)),
+                |(rx, guard)| async move { rx.recv().await.ok().map(|item| (item, (rx, guard))) },
+            ));
+            drop(stream);
+            // Once the aborted task drops `_signal`, `dropped_rx` resolves as Err(RecvError).
+            assert!(dropped_rx.await.is_err());
+        });
     }
 }

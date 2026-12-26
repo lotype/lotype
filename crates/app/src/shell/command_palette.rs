@@ -1,6 +1,6 @@
 //! Command palette (`⌘K`) and full-text FTS5 search (`⌘⇧F`) overlay.
 
-use gpui::{AnyElement, Context, Entity, MouseButton, Window, div, prelude::*, px};
+use gpui::{AnyElement, Context, Entity, Focusable, MouseButton, Window, div, prelude::*, px};
 use gpui_component::input::{Input, InputEvent, InputState};
 use gpui_component::list::ListItem;
 use gpui_component::{ActiveTheme, h_flex, v_flex};
@@ -33,6 +33,7 @@ pub struct CommandPaletteState {
     pub query: String,
     pub highlighted: usize,
     pub hits: Vec<SearchHit>,
+    pub search_seq: u64,
 }
 
 impl CommandPaletteState {
@@ -46,7 +47,7 @@ impl CommandPaletteState {
                 InputEvent::Change => {
                     this.palette.query = this.palette.input.read(cx).value().to_string();
                     this.palette.highlighted = 0;
-                    this.refresh_palette_hits();
+                    this.refresh_palette_hits(cx);
                     cx.notify();
                 }
                 InputEvent::PressEnter { .. } => {
@@ -64,6 +65,85 @@ impl CommandPaletteState {
             query: String::new(),
             highlighted: 0,
             hits: Vec::new(),
+            search_seq: 0,
+        }
+    }
+}
+
+impl AppWindow {
+    pub(crate) fn open_palette(
+        &mut self,
+        search_only: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.palette.open = true;
+        self.palette.search_only = search_only;
+        self.palette.query.clear();
+        self.palette.hits.clear();
+        self.palette.highlighted = 0;
+        self.palette
+            .input
+            .update(cx, |input, cx| input.set_value("", window, cx));
+        self.palette
+            .input
+            .read(cx)
+            .focus_handle(cx)
+            .focus(window, cx);
+        self.refresh_palette_hits(cx);
+        cx.notify();
+    }
+
+    pub(crate) fn refresh_palette_hits(&mut self, cx: &mut Context<Self>) {
+        self.palette.search_seq = self.palette.search_seq.wrapping_add(1);
+        let seq = self.palette.search_seq;
+        let Some(ws) = self.workspace.clone() else {
+            self.palette.hits.clear();
+            return;
+        };
+        let epoch = self.workspace_epoch;
+        let rt = self.runtime.clone();
+        let query = self.palette.query.clone();
+        let tag = self.palette.tag_filter.clone();
+        cx.spawn(async move |this, cx| {
+            let res = rt
+                .spawn(async move {
+                    let ws = ws.lock().await;
+                    ws.search(&query, tag.as_deref(), 20)
+                })
+                .await;
+            let _ = this.update(cx, |view, cx| {
+                if view.workspace_epoch != epoch || view.palette.search_seq != seq {
+                    return;
+                }
+                view.palette.hits = res.ok().and_then(Result::ok).unwrap_or_default();
+                let total = view.palette.hits.len()
+                    + matching_commands(&view.palette.query, view.palette.search_only).len();
+                view.palette.highlighted = if total == 0 {
+                    0
+                } else {
+                    view.palette.highlighted.min(total - 1)
+                };
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub(crate) fn accept_palette_highlighted(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let hit_count = self.palette.hits.len();
+        if self.palette.highlighted < hit_count {
+            let id = self.palette.hits[self.palette.highlighted].page_id.clone();
+            self.run_palette_action(PaletteAction::OpenPage(id), window, cx);
+            return;
+        }
+        let cmds = matching_commands(&self.palette.query, self.palette.search_only);
+        if let Some((_, _, action)) = cmds.get(self.palette.highlighted.saturating_sub(hit_count)) {
+            self.run_palette_action(action.clone(), window, cx);
         }
     }
 }
@@ -235,7 +315,8 @@ pub fn render_palette(
         );
     }
 
-    let tag_chips = (!tags.is_empty()).then(|| {
+    let chips = visible_tag_chips(&tags, active_tag.as_deref());
+    let tag_chips = (!chips.is_empty()).then(|| {
         let mut bar = h_flex()
             .gap_1()
             .px_3()
@@ -243,8 +324,10 @@ pub fn render_palette(
             .border_b_1()
             .border_color(border)
             .overflow_x_hidden();
-        for tag in tags.into_iter().take(8) {
-            let is_active = active_tag.as_deref() == Some(tag.as_str());
+        for tag in chips {
+            let is_active = active_tag
+                .as_deref()
+                .is_some_and(|a| a.eq_ignore_ascii_case(&tag));
             let t = tag.clone();
             bar = bar.child(
                 div()
@@ -264,13 +347,24 @@ pub fn render_palette(
                     } else {
                         muted
                     })
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        if this.palette.tag_filter.as_deref() == Some(t.as_str()) {
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        if this
+                            .palette
+                            .tag_filter
+                            .as_deref()
+                            .is_some_and(|a| a.eq_ignore_ascii_case(&t))
+                        {
                             this.palette.tag_filter = None;
                         } else {
                             this.palette.tag_filter = Some(t.clone());
                         }
-                        this.refresh_palette_hits();
+                        this.palette.highlighted = 0;
+                        this.refresh_palette_hits(cx);
+                        this.palette
+                            .input
+                            .read(cx)
+                            .focus_handle(cx)
+                            .focus(window, cx);
                         cx.notify();
                     }))
                     .child(format!("#{tag}")),
@@ -326,4 +420,44 @@ pub fn render_palette(
             )
             .into_any_element(),
     )
+}
+
+/// Returns up to 8 tag chips while guaranteeing any active filter stays visible
+/// and clickable to clear even if it falls outside the top 8 or no longer exists.
+pub(crate) fn visible_tag_chips(
+    available_tags: &[String],
+    active_tag: Option<&str>,
+) -> Vec<String> {
+    let mut chips: Vec<String> = available_tags.iter().take(8).cloned().collect();
+    if let Some(active) = active_tag.map(str::trim).filter(|s| !s.is_empty())
+        && !chips.iter().any(|t| t.eq_ignore_ascii_case(active))
+    {
+        let display = available_tags
+            .iter()
+            .find(|t| t.eq_ignore_ascii_case(active))
+            .cloned()
+            .unwrap_or_else(|| active.to_owned());
+        chips.insert(0, display);
+        chips.truncate(8);
+    }
+    chips
+}
+
+#[cfg(test)]
+mod tests {
+    use super::visible_tag_chips;
+
+    #[test]
+    fn visible_tag_chips_keeps_active_filter_when_empty_or_past_limit() {
+        assert_eq!(visible_tag_chips(&[], Some("orphan")), vec!["orphan"]);
+
+        let tags: Vec<String> = (1..=10).map(|n| format!("tag-{n:02}")).collect();
+        let chips = visible_tag_chips(&tags, Some("TAG-10"));
+        assert_eq!(chips.len(), 8);
+        assert_eq!(chips[0], "tag-10");
+
+        let chips_in_top = visible_tag_chips(&tags, Some("TAG-03"));
+        assert_eq!(chips_in_top.len(), 8);
+        assert_eq!(chips_in_top[0], "tag-01");
+    }
 }

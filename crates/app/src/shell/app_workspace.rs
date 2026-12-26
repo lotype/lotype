@@ -98,6 +98,7 @@ impl AppWindow {
                     if create_if_missing {
                         ws.seed_welcome_if_empty().await?;
                     }
+                    let path = std::fs::canonicalize(&path).unwrap_or(path);
                     let ai_cfg = AiConfig::from_json(
                         ws.index()
                             .get_meta(AiConfig::META_KEY)
@@ -161,13 +162,18 @@ impl AppWindow {
                 view.active_backlinks.clear();
                 view.cached_outline.clear();
                 view.cached_word_count = 0;
-                view.save_state = Default::default();
+                view.save_state.reset_for_workspace();
                 view.save_status_label = "Saved".to_owned();
                 view.trash_expanded = false;
                 view.selected_trash.clear();
                 view.page_menu = None;
                 view.renaming_page = None;
                 view.collapsed_pages.clear();
+                view.palette.open = false;
+                view.palette.tag_filter = None;
+                view.palette.query.clear();
+                view.palette.hits.clear();
+                view.palette.highlighted = 0;
                 view.apply_snapshot(snapshot);
                 if let Some(id) = first_page {
                     view.open_page(id, window, cx);
@@ -201,13 +207,18 @@ impl AppWindow {
         self.active_backlinks.clear();
         self.cached_outline.clear();
         self.cached_word_count = 0;
-        self.save_state = Default::default();
+        self.save_state.reset_for_workspace();
         self.save_status_label = "Saved".to_owned();
         self.trash_expanded = false;
         self.selected_trash.clear();
         self.page_menu = None;
         self.renaming_page = None;
         self.collapsed_pages.clear();
+        self.palette.open = false;
+        self.palette.tag_filter = None;
+        self.palette.query.clear();
+        self.palette.hits.clear();
+        self.palette.highlighted = 0;
         self.show_welcome = true;
         cx.notify();
     }
@@ -352,6 +363,7 @@ impl AppWindow {
                     return;
                 }
                 let catalog = Arc::clone(&view.page_catalog);
+                let link_creator_tx = view.spawn_inline_link_creator(window, cx);
                 let host = cx.entity().downgrade();
                 let asset_bundle = bundle.clone();
                 let resolver_bundle = bundle;
@@ -467,25 +479,52 @@ impl AppWindow {
                                     items
                                 }
                             },
-                            |editor, query, item| {
-                                let raw_id = if item.create_new {
-                                    format!("dangling:{}", item.title)
-                                } else {
-                                    item.id.clone()
-                                };
-                                let atom = wikilink::make_atom(&raw_id, &item.title);
-                                let _ = editor.apply(|doc, _| {
-                                    doc.delete_text(query.block, query.range.clone())?;
-                                    doc.insert_spans(
-                                        query.block,
-                                        query.range.start,
-                                        &[lotype_core::Span::atom(atom, Default::default())],
-                                    )?;
-                                    Ok(Some(lotype_core::Selection::caret(lotype_core::Pos::new(
-                                        query.block,
-                                        query.range.start + lotype_core::OBJECT.len_utf8(),
-                                    ))))
-                                });
+                            {
+                                let catalog = Arc::clone(&catalog);
+                                let link_creator_tx = link_creator_tx.clone();
+                                move |editor, query, item| {
+                                    let target_id = if item.create_new {
+                                        let needle = item.title.trim().to_lowercase();
+                                        let mut existing = None;
+                                        if let Ok(mut list) = catalog.lock() {
+                                            if let Some((id, _)) = list
+                                                .iter()
+                                                .find(|(_, t)| t.trim().to_lowercase() == needle)
+                                            {
+                                                existing = Some(id.clone());
+                                            } else {
+                                                let new_id = PageId::generate();
+                                                list.push((new_id.clone(), item.title.clone()));
+                                                let _ = link_creator_tx
+                                                    .try_send((new_id.clone(), item.title.clone()));
+                                                existing = Some(new_id);
+                                            }
+                                        }
+                                        existing.unwrap_or_else(|| {
+                                            let new_id = PageId::generate();
+                                            let _ = link_creator_tx
+                                                .try_send((new_id.clone(), item.title.clone()));
+                                            new_id
+                                        })
+                                    } else {
+                                        PageId::new(item.id.clone())
+                                    };
+                                    let atom = wikilink::make_atom(target_id.as_str(), &item.title);
+                                    let _ = editor.apply(|doc, _| {
+                                        doc.delete_text(query.block, query.range.clone())?;
+                                        doc.insert_spans(
+                                            query.block,
+                                            query.range.start,
+                                            &[lotype_core::Span::atom(atom, Default::default())],
+                                        )?;
+                                        Ok(Some(lotype_core::Selection::caret(
+                                            lotype_core::Pos::new(
+                                                query.block,
+                                                query.range.start + lotype_core::OBJECT.len_utf8(),
+                                            ),
+                                        )))
+                                    });
+                                }
                             },
                         );
 
@@ -510,10 +549,10 @@ impl AppWindow {
                     ai_panel,
                     backlinks,
                 };
-                let protected = view.save_state.dirty.as_ref().map(|(id, _)| id.clone());
+                let protected = view.save_state.protected_ids();
                 view.save_state
                     .cache
-                    .insert(page_id.clone(), cached.clone(), protected.as_ref());
+                    .insert(page_id.clone(), cached.clone(), &protected);
                 view.activate_editor_page(page_id, cached, history_nav, window, cx);
             });
         })

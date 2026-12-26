@@ -1,6 +1,6 @@
-//! Bounded LRU cache of live GPUI `EditorView` instances per open page so
-//! switching tabs preserves Mermaid/Math/Tree-sitter caches, scroll offset,
-//! toggle state, and Undo/Redo history without hitting SQLite again.
+//! Bounded LRU cache of live GPUI `EditorView` instances per open page and
+//! lifecycle-safe autosave flush coordination across tab switches, window
+//! close, app quit, and AI settings reloads.
 
 use std::collections::HashMap;
 
@@ -10,6 +10,7 @@ use lotype_ui::{AiPanel, EditorView};
 use lotype_workspace::{Backlink, PageId};
 
 use super::app_window::AppWindow;
+use super::app_workspace::snapshot_workspace;
 
 /// Maximum number of page editors kept warm in memory across tab switches.
 pub(crate) const MAX_CACHED_PAGES: usize = 10;
@@ -52,14 +53,14 @@ impl<T> LruPages<T> {
         self.entries.get(id)
     }
 
-    pub(crate) fn insert(&mut self, id: PageId, value: T, protected: Option<&PageId>) {
+    pub(crate) fn insert(&mut self, id: PageId, value: T, protected: &[PageId]) {
         self.entries.insert(id.clone(), value);
         self.touch(&id);
         while self.entries.len() > self.capacity {
             let Some(evict_pos) = self
                 .order
                 .iter()
-                .position(|candidate| candidate != &id && protected != Some(candidate))
+                .position(|candidate| candidate != &id && !protected.contains(candidate))
             else {
                 break;
             };
@@ -101,19 +102,208 @@ impl LruPages<CachedPage> {
     }
 }
 
-/// Tracks the active editor's observer, last observed document version, any
-/// unsaved change bound strictly to its own `(PageId, Entity<EditorView>)`,
-/// and the bounded LRU cache of warm page editors.
+/// Handle tracking a background Tokio page snapshot write in flight.
+pub(crate) struct InFlightSave {
+    pub(crate) id: u64,
+    pub(crate) page_id: PageId,
+    pub(crate) done: async_channel::Receiver<()>,
+}
+
+/// Tracks the active editor's observer, last observed document version, unsaved
+/// page editors, in-flight Tokio writes, and the bounded LRU editor cache.
 #[derive(Default)]
 pub(crate) struct ActiveSaveState {
-    pub(crate) dirty: Option<(PageId, Entity<EditorView>)>,
+    pub(crate) dirty: Vec<(PageId, Entity<EditorView>)>,
+    pub(crate) in_flight: Vec<InFlightSave>,
+    pub(crate) next_flight_id: u64,
+    pub(crate) closing_window: bool,
     pub(crate) last_version: Option<Version>,
     pub(crate) subscription: Option<Subscription>,
     pub(crate) pending_task: Option<Task<()>>,
     pub(crate) cache: LruPages<CachedPage>,
 }
 
+impl ActiveSaveState {
+    pub(crate) fn mark_dirty(&mut self, page_id: PageId, editor: Entity<EditorView>) {
+        if let Some((_, existing)) = self.dirty.iter_mut().find(|(id, _)| id == &page_id) {
+            *existing = editor;
+        } else {
+            self.dirty.push((page_id, editor));
+        }
+    }
+
+    pub(crate) fn restore_dirty_if_absent(&mut self, page_id: PageId, editor: Entity<EditorView>) {
+        if !self.dirty.iter().any(|(id, _)| id == &page_id) {
+            self.dirty.push((page_id, editor));
+        }
+    }
+
+    pub(crate) fn has_dirty(&self) -> bool {
+        !self.dirty.is_empty()
+    }
+
+    pub(crate) fn has_in_flight(&self) -> bool {
+        self.in_flight.iter().any(|f| !f.done.is_closed())
+    }
+
+    pub(crate) fn has_pending_saves(&self) -> bool {
+        self.has_dirty() || self.has_in_flight()
+    }
+
+    pub(crate) fn is_protected(&self, page_id: &PageId) -> bool {
+        self.dirty.iter().any(|(id, _)| id == page_id)
+            || self
+                .in_flight
+                .iter()
+                .any(|f| &f.page_id == page_id && !f.done.is_closed())
+    }
+
+    pub(crate) fn protected_ids(&self) -> Vec<PageId> {
+        let mut ids: Vec<PageId> = self.dirty.iter().map(|(id, _)| id.clone()).collect();
+        for f in &self.in_flight {
+            if !f.done.is_closed() && !ids.contains(&f.page_id) {
+                ids.push(f.page_id.clone());
+            }
+        }
+        ids
+    }
+
+    pub(crate) fn active_waiters(&mut self) -> Vec<async_channel::Receiver<()>> {
+        self.in_flight.retain(|f| !f.done.is_closed());
+        self.in_flight.iter().map(|f| f.done.clone()).collect()
+    }
+
+    pub(crate) fn begin_in_flight(
+        &mut self,
+        page_id: PageId,
+    ) -> (
+        u64,
+        async_channel::Sender<()>,
+        Vec<async_channel::Receiver<()>>,
+    ) {
+        let prev = self.active_waiters();
+        self.next_flight_id = self.next_flight_id.wrapping_add(1);
+        let id = self.next_flight_id;
+        let (tx, rx) = async_channel::bounded(1);
+        self.in_flight.push(InFlightSave {
+            id,
+            page_id,
+            done: rx,
+        });
+        (id, tx, prev)
+    }
+
+    pub(crate) fn end_in_flight(&mut self, flight_id: u64) {
+        self.in_flight
+            .retain(|f| f.id != flight_id && !f.done.is_closed());
+    }
+
+    /// Resets workspace-scoped editor state while retaining in-flight completion
+    /// receivers from the previous workspace so app quit still awaits them.
+    pub(crate) fn reset_for_workspace(&mut self) {
+        self.dirty.clear();
+        self.in_flight.retain(|f| !f.done.is_closed());
+        self.last_version = None;
+        self.subscription = None;
+        self.pending_task = None;
+        self.cache.clear();
+    }
+}
+
 impl AppWindow {
+    /// Hooks app quit and native window close so unsaved debounced edits are
+    /// flushed and committed to SQLite before the window or process exits.
+    pub(crate) fn register_lifecycle_hooks(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        cx.on_app_quit(|this, cx| {
+            let waiters = this.flush_dirty_and_waiters(cx);
+            async move {
+                for rx in waiters {
+                    let _ = rx.recv().await;
+                }
+            }
+        })
+        .detach();
+
+        let weak = cx.entity().downgrade();
+        window.on_window_should_close(cx, move |window, cx| {
+            weak.update(cx, |this, cx| {
+                if !this.save_state.has_pending_saves() {
+                    return true;
+                }
+                this.request_close_window(window, cx);
+                false
+            })
+            .unwrap_or(true)
+        });
+    }
+
+    /// Flushes any dirty/in-flight page saves and closes `window` once they
+    /// succeed (keeping the window open if a save fails).
+    pub(crate) fn request_close_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let waiters = self.flush_dirty_and_waiters(cx);
+        if waiters.is_empty() {
+            if !self.save_state.has_dirty() {
+                window.remove_window();
+            }
+            return;
+        }
+        if self.save_state.closing_window {
+            return;
+        }
+        self.save_state.closing_window = true;
+        cx.spawn_in(window, async move |this, cx| {
+            for rx in waiters {
+                let _ = rx.recv().await;
+            }
+            let _ = this.update_in(cx, |view, window, _| {
+                view.save_state.closing_window = false;
+                if !view.save_state.has_pending_saves() {
+                    window.remove_window();
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Spawns a background worker that persists pages created via `[[` inline
+    /// triggers with their pre-assigned real `PageId` without stealing focus.
+    pub(crate) fn spawn_inline_link_creator(
+        &self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> async_channel::Sender<(PageId, String)> {
+        let (tx, rx) = async_channel::unbounded::<(PageId, String)>();
+        let ws = self.workspace.clone();
+        let epoch = self.workspace_epoch;
+        let rt = self.runtime.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            while let Ok((new_id, title)) = rx.recv().await {
+                let Some(ws) = ws.clone() else {
+                    break;
+                };
+                let res = rt
+                    .spawn(async move {
+                        let mut ws = ws.lock().await;
+                        ws.resolve_or_create_page(Some(&new_id), &title).await?;
+                        Ok::<_, lotype_workspace::WorkspaceError>(snapshot_workspace(&ws))
+                    })
+                    .await;
+                if let Ok(Ok(snap)) = res {
+                    let _ = this.update_in(cx, |view, _, cx| {
+                        if view.workspace_epoch != epoch {
+                            return;
+                        }
+                        view.apply_snapshot(snap);
+                        view.notify_active_editor(cx);
+                        cx.notify();
+                    });
+                }
+            }
+        })
+        .detach();
+        tx
+    }
+
     /// Activates a cached or newly created page editor, re-attaching the
     /// version-guarded autosave observer without resetting editor state.
     pub(crate) fn activate_editor_page(
@@ -159,7 +349,7 @@ impl AppWindow {
         self.sync_header_inputs(window, cx);
         self.refresh_outline_from_editor(cx);
         self.notify_active_editor(cx);
-        if self.save_state.dirty.is_none() {
+        if !self.save_state.has_pending_saves() {
             self.save_status_label = "Saved".to_owned();
         }
         if !self.palette.open && !self.settings_dialog.open && !self.export_dialog.open {
@@ -174,26 +364,43 @@ mod tests {
     use super::*;
 
     #[test]
-    fn lru_evicts_oldest_and_respects_protected() {
+    fn lru_evicts_oldest_and_respects_multiple_protected_pages() {
         let mut cache = LruPages::new(2);
         let a = PageId::new("a");
         let b = PageId::new("b");
         let c = PageId::new("c");
 
-        cache.insert(a.clone(), 1, None);
-        cache.insert(b.clone(), 2, None);
+        cache.insert(a.clone(), 1, &[]);
+        cache.insert(b.clone(), 2, &[]);
         // Touch `a` so `b` becomes oldest.
         assert_eq!(cache.get(&a), Some(&1));
-        cache.insert(c.clone(), 3, None);
+        cache.insert(c.clone(), 3, &[]);
         assert_eq!(cache.get(&b), None);
         assert_eq!(cache.get(&a), Some(&1));
         assert_eq!(cache.get(&c), Some(&3));
 
-        // Protecting oldest entry `a` evicts `c` instead when inserting `b`.
-        cache.insert(b.clone(), 4, Some(&a));
+        // Protecting oldest entry `a` (e.g. dirty or in-flight save) evicts `c` instead.
+        cache.insert(b.clone(), 4, std::slice::from_ref(&a));
         assert_eq!(cache.get(&a), Some(&1));
         assert_eq!(cache.get(&c), None);
         assert_eq!(cache.get(&b), Some(&4));
+    }
+
+    #[test]
+    fn in_flight_tracking_protects_pages_until_channel_closes() {
+        let mut state = ActiveSaveState::default();
+        let a = PageId::new("a");
+        let (flight_id, tx, prev) = state.begin_in_flight(a.clone());
+        assert!(prev.is_empty());
+        assert!(state.has_in_flight());
+        assert!(state.is_protected(&a));
+        assert_eq!(state.protected_ids(), vec![a.clone()]);
+
+        drop(tx);
+        assert!(!state.has_in_flight());
+        assert!(!state.is_protected(&a));
+        state.end_in_flight(flight_id);
+        assert!(state.active_waiters().is_empty());
     }
 
     #[test]
@@ -202,9 +409,9 @@ mod tests {
         let a = PageId::new("a");
         let b = PageId::new("b");
         let c = PageId::new("c");
-        cache.insert(a.clone(), 10, None);
-        cache.insert(b.clone(), 20, None);
-        cache.insert(c.clone(), 30, None);
+        cache.insert(a.clone(), 10, &[]);
+        cache.insert(b.clone(), 20, &[]);
+        cache.insert(c.clone(), 30, &[]);
 
         assert_eq!(cache.remove(&b), Some(20));
         cache.retain_not(std::slice::from_ref(&a));

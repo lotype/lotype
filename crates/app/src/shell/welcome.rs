@@ -131,7 +131,19 @@ pub fn render_welcome(
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.prompt_open_workspace(window, cx);
                                 })),
-                        ),
+                        )
+                        .when(view.workspace.is_some(), |row| {
+                            row.child(
+                                Button::new("cancel-welcome-ws")
+                                    .ghost()
+                                    .label("Cancel")
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.show_welcome = false;
+                                        this.restore_editor_focus(window, cx);
+                                        cx.notify();
+                                    })),
+                            )
+                        }),
                 )
                 .when(!recent.is_empty(), |col| {
                     col.child(

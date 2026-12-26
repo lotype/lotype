@@ -11,10 +11,18 @@ mod shell;
 
 use std::path::PathBuf;
 
-use gpui::{App, AppContext, Bounds, KeyBinding, Menu, MenuItem, WindowBounds, px, size};
+use gpui::{
+    App, AppContext, BorrowAppContext, Bounds, Global, KeyBinding, Menu, MenuItem, WeakEntity,
+    WindowBounds, px, size,
+};
 use gpui_component::{Root, Theme};
 
 use shell::{AppWindow, CloseWindow, MinimizeWindow, Quit};
+
+#[derive(Default)]
+struct OpenWindows(Vec<WeakEntity<AppWindow>>);
+
+impl Global for OpenWindows {}
 
 fn open_main_window(
     cx: &mut App,
@@ -24,12 +32,20 @@ fn open_main_window(
     let bounds = Bounds::centered(None, size(px(1240.), px(820.)), cx);
     let mut options = platform::window_options("Lotype");
     options.window_bounds = Some(WindowBounds::Windowed(bounds));
-    cx.open_window(options, move |window, cx| {
+    let mut created = None;
+    cx.open_window(options, |window, cx| {
         Theme::sync_system_appearance(Some(window), cx);
         let app = cx.new(|cx| AppWindow::new(runtime, initial_workspace, window, cx));
+        created = Some(app.downgrade());
         cx.new(|cx| Root::new(app, window, cx))
     })
     .expect("failed to open Lotype window");
+    if let Some(weak) = created {
+        cx.update_default_global::<OpenWindows, _>(|list, _| {
+            list.0.retain(|w| w.upgrade().is_some());
+            list.0.push(weak);
+        });
+    }
     cx.activate(true);
 }
 
@@ -66,7 +82,29 @@ fn main() {
             KeyBinding::new("ctrl-w", CloseWindow, None),
         ]);
 
-        cx.on_action(|_: &Quit, cx| cx.quit());
+        cx.on_action(|_: &Quit, cx| {
+            let windows = cx
+                .try_global::<OpenWindows>()
+                .map(|g| g.0.clone())
+                .unwrap_or_default();
+            let mut waiters = Vec::new();
+            for weak in windows {
+                if let Ok(w) = weak.update(cx, |view, cx| view.flush_dirty_and_waiters(cx)) {
+                    waiters.extend(w);
+                }
+            }
+            if waiters.is_empty() {
+                cx.quit();
+            } else {
+                cx.spawn(async move |cx| {
+                    for rx in waiters {
+                        let _ = rx.recv().await;
+                    }
+                    cx.update(|cx| cx.quit());
+                })
+                .detach();
+            }
+        });
         cx.on_action(|_: &MinimizeWindow, cx| {
             // Defer so the action's own `active_window.update(...)` lease has
             // been returned before we borrow the window again to minimize it.

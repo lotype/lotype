@@ -1,7 +1,9 @@
 //! Per-workspace & app settings modal dialog (AI base URL, OS Keychain API key,
 //! dynamic `/models` refresh, editor font, reading width, `.md` mirror, Trash purge).
 
-use gpui::{AnyElement, Context, Entity, MouseButton, Window, div, prelude::*, px};
+use gpui::{
+    AnyElement, Context, Entity, MouseButton, Window, WindowAppearance, div, prelude::*, px,
+};
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::input::{Input, InputEvent, InputState};
 use gpui_component::{ActiveTheme, Disableable, Sizable, StyledExt, h_flex, v_flex};
@@ -25,8 +27,12 @@ impl SettingsDialogState {
     pub fn new(window: &mut Window, cx: &mut Context<AppWindow>) -> Self {
         let base_url_input =
             cx.new(|cx| InputState::new(window, cx).placeholder("https://api.openai.com/v1"));
-        let api_key_input =
-            cx.new(|cx| InputState::new(window, cx).placeholder("Stored securely in OS Keychain"));
+        let api_key_input = cx.new(|cx| {
+            let mut state =
+                InputState::new(window, cx).placeholder("Stored securely in OS Keychain");
+            state.set_masked(true, window, cx);
+            state
+        });
         let model_input =
             cx.new(|cx| InputState::new(window, cx).placeholder("Select or type model ID"));
         for entity in [&base_url_input, &api_key_input, &model_input] {
@@ -285,7 +291,10 @@ pub fn render_settings_dialog(
                                             .text_color(muted)
                                             .child("API Key (OS Keychain)"),
                                     )
-                                    .child(Input::new(&view.settings_dialog.api_key_input))
+                                    .child(
+                                        Input::new(&view.settings_dialog.api_key_input)
+                                            .mask_toggle(),
+                                    )
                                     .child(
                                         h_flex()
                                             .gap_2()
@@ -415,4 +424,72 @@ pub fn render_settings_dialog(
             )
             .into_any_element(),
     )
+}
+
+impl AppWindow {
+    pub(crate) fn apply_theme_preference(&self, window: &mut Window, cx: &mut Context<Self>) {
+        match self.prefs.theme_preference {
+            ThemePreference::System => {
+                // Clear any forced NSApplication/native appearance so macOS tracks
+                // the system setting for native controls (including traffic lights).
+                cx.set_window_appearance(None);
+                gpui_component::Theme::sync_system_appearance(Some(window), cx);
+            }
+            ThemePreference::Light => {
+                cx.set_window_appearance(Some(WindowAppearance::Light));
+                gpui_component::Theme::change(gpui_component::ThemeMode::Light, Some(window), cx);
+            }
+            ThemePreference::Dark => {
+                cx.set_window_appearance(Some(WindowAppearance::Dark));
+                gpui_component::Theme::change(gpui_component::ThemeMode::Dark, Some(window), cx);
+            }
+        }
+        Self::apply_accent_colors(cx);
+    }
+
+    pub(crate) fn sync_system_theme(&self, window: &mut Window, cx: &mut Context<Self>) {
+        gpui_component::Theme::sync_system_appearance(Some(window), cx);
+        Self::apply_accent_colors(cx);
+    }
+
+    fn apply_accent_colors(cx: &mut Context<Self>) {
+        // Override gpui-component's default monochrome shadcn primary with a
+        // crisp native blue accent so primary CTAs stand out in Light and Dark mode.
+        gpui_component::Theme::update(cx, |theme| {
+            let (base, hover, active) = if theme.mode.is_dark() {
+                (
+                    gpui::rgb(0x3b82f6).into(),
+                    gpui::rgb(0x2563eb).into(),
+                    gpui::rgb(0x1d4ed8).into(),
+                )
+            } else {
+                (
+                    gpui::rgb(0x2563eb).into(),
+                    gpui::rgb(0x1d4ed8).into(),
+                    gpui::rgb(0x1e40af).into(),
+                )
+            };
+            let fg: gpui::Hsla = gpui::white();
+            theme.colors.primary = base;
+            theme.colors.primary_hover = hover;
+            theme.colors.primary_active = active;
+            theme.colors.primary_foreground = fg;
+            theme.colors.button_primary = base;
+            theme.colors.button_primary_hover = hover;
+            theme.colors.button_primary_active = active;
+            theme.colors.button_primary_foreground = fg;
+        });
+    }
+
+    pub(crate) fn set_theme_preference(
+        &mut self,
+        pref: ThemePreference,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.prefs.theme_preference = pref;
+        let _ = self.prefs.save();
+        self.apply_theme_preference(window, cx);
+        cx.notify();
+    }
 }

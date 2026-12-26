@@ -1,5 +1,7 @@
 //! Dynamic `/models` listing from any OpenAI-compatible provider.
 
+use std::time::Duration;
+
 use serde_json::Value;
 
 /// Fetches available model IDs from `GET {base_url}/models`.
@@ -9,7 +11,11 @@ pub async fn fetch_models(base_url: &str, api_key: &str) -> Result<Vec<String>, 
         return Err("Base URL is required".to_owned());
     }
     let url = format!("{base}/models");
-    let client = reqwest::Client::new();
+    let client = reqwest::Client::builder()
+        .connect_timeout(Duration::from_secs(10))
+        .timeout(Duration::from_secs(20))
+        .build()
+        .map_err(|e| format!("Failed to initialize HTTP client: {e}"))?;
     let mut req = client.get(&url);
     if !api_key.trim().is_empty() {
         req = req.bearer_auth(api_key.trim());

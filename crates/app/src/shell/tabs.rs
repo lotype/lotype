@@ -25,6 +25,7 @@ pub fn render_tab_bar(
     let active_id = view.active_page_id.clone();
     let is_fav = view.active_page_meta().is_some_and(|m| m.favorite);
     let sidebar_shown = view.sidebar_visible && !view.focus_mode;
+    let inspector_shown = view.inspector_visible && !view.focus_mode;
     let (can_undo, can_redo) = match &view.active_editor {
         Some(editor) => {
             let ed = editor.read(cx);
@@ -135,12 +136,12 @@ pub fn render_tab_bar(
         "Focus mode (Ctrl+Shift+\\)"
     };
     let inspector_tip = if cfg!(target_os = "macos") {
-        if view.inspector_visible {
+        if inspector_shown {
             "Hide inspector (⌘⌥B)"
         } else {
             "Show inspector (⌘⌥B)"
         }
-    } else if view.inspector_visible {
+    } else if inspector_shown {
         "Hide inspector (Ctrl+Alt+B)"
     } else {
         "Show inspector (Ctrl+Alt+B)"
@@ -280,7 +281,12 @@ pub fn render_tab_bar(
                 .tooltip(inspector_tip)
                 .icon(icon(icons::PANEL_RIGHT).with_size(px(16.)))
                 .on_click(cx.listener(|this, _, _, cx| {
-                    this.inspector_visible = !this.inspector_visible;
+                    if this.focus_mode {
+                        this.focus_mode = false;
+                        this.inspector_visible = true;
+                    } else {
+                        this.inspector_visible = !this.inspector_visible;
+                    }
                     cx.notify();
                 })),
         );
@@ -369,6 +375,7 @@ pub fn render_more_menu(
             Box::new(cx.listener(|this, _, _, cx| {
                 this.more_menu_open = false;
                 this.export_dialog.format = ExportFormat::Pdf;
+                this.export_dialog.show_format_picker = false;
                 this.export_dialog.status = None;
                 this.export_dialog.open = true;
                 cx.notify();
@@ -383,6 +390,7 @@ pub fn render_more_menu(
             Box::new(cx.listener(|this, _, _, cx| {
                 this.more_menu_open = false;
                 this.export_dialog.format = ExportFormat::Docx;
+                this.export_dialog.show_format_picker = false;
                 this.export_dialog.status = None;
                 this.export_dialog.open = true;
                 cx.notify();

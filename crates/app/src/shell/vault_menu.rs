@@ -1,18 +1,22 @@
 //! Floating Vault Switcher popover anchored above the sidebar footer.
 
-use gpui::{AnyElement, Context, MouseButton, SharedString, div, prelude::*, px};
+use gpui::{AnyElement, Context, MouseButton, SharedString, Window, deferred, div, prelude::*, px};
 use gpui_component::{ActiveTheme, Sizable, h_flex, v_flex};
 
 use super::AppWindow;
 use crate::icons::{self, icon};
 
-/// Renders the Vault Switcher menu showing the active vault (checked),
-/// recent vaults, Open Vault, and Close Vault (destructive).
+/// Renders the Vault Switcher overlay popover showing the active vault (checked),
+/// recent vaults, Open Workspace, and Close Workspace (destructive).
 pub fn render_vault_menu(
     view: &AppWindow,
-    current_name: &str,
+    _window: &mut Window,
     cx: &mut Context<AppWindow>,
-) -> AnyElement {
+) -> Option<AnyElement> {
+    if !view.vault_menu_open || !view.sidebar_visible || view.focus_mode {
+        return None;
+    }
+    let current_name = view.workspace_name();
     let border = cx.theme().border;
     let muted = cx.theme().muted_foreground;
     let danger = cx.theme().danger;
@@ -20,6 +24,7 @@ pub fn render_vault_menu(
     let current_root = view.workspace_root.clone();
 
     let mut menu = v_flex()
+        .occlude()
         .w_full()
         .p_1()
         .gap_0p5()
@@ -28,7 +33,8 @@ pub fn render_vault_menu(
         .border_color(border)
         .bg(cx.theme().popover)
         .shadow_md()
-        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation());
 
     menu = menu.child(
         h_flex()
@@ -59,7 +65,11 @@ pub fn render_vault_menu(
         .prefs
         .recent_workspaces
         .iter()
-        .filter(|p| current_root.as_ref() != Some(*p))
+        .filter(|p| {
+            !current_root
+                .as_deref()
+                .is_some_and(|cur| same_workspace_path(cur, p))
+        })
         .take(4)
         .enumerate()
     {
@@ -143,11 +153,68 @@ pub fn render_vault_menu(
                 .child(div().text_sm().text_color(danger).child("Close Workspace")),
         );
 
-    div()
-        .absolute()
-        .left(px(8.))
-        .right(px(8.))
-        .bottom(px(46.))
-        .child(menu)
-        .into_any_element()
+    Some(
+        div()
+            .id("vault-menu-backdrop")
+            .occlude()
+            .absolute()
+            .inset_0()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    this.vault_menu_open = false;
+                    cx.notify();
+                    cx.stop_propagation();
+                }),
+            )
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(|this, _, _, cx| {
+                    this.vault_menu_open = false;
+                    cx.notify();
+                    cx.stop_propagation();
+                }),
+            )
+            .child(
+                deferred(
+                    div()
+                        .absolute()
+                        .left(px(8.))
+                        .bottom(px(46.))
+                        .w(px((view.sidebar_width - 16.0).max(180.0)))
+                        .child(menu),
+                )
+                .with_priority(2),
+            )
+            .into_any_element(),
+    )
+}
+
+/// Compares two workspace paths after canonicalization (falling back to raw path equality).
+pub(crate) fn same_workspace_path(a: &std::path::Path, b: &std::path::Path) -> bool {
+    let ca = std::fs::canonicalize(a).unwrap_or_else(|_| a.to_path_buf());
+    let cb = std::fs::canonicalize(b).unwrap_or_else(|_| b.to_path_buf());
+    ca == cb
+}
+
+#[cfg(test)]
+mod tests {
+    use super::same_workspace_path;
+
+    #[test]
+    fn same_workspace_path_matches_relative_and_symlink_paths() {
+        let dir = tempfile::tempdir().unwrap();
+        let real = dir.path().join("Vault");
+        std::fs::create_dir_all(&real).unwrap();
+        let rel = dir.path().join(".").join("Vault");
+        let canon = std::fs::canonicalize(&real).unwrap();
+        assert!(same_workspace_path(&rel, &canon));
+
+        #[cfg(unix)]
+        {
+            let link = dir.path().join("VaultLink");
+            std::os::unix::fs::symlink(&real, &link).unwrap();
+            assert!(same_workspace_path(&link, &canon));
+        }
+    }
 }

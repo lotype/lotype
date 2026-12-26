@@ -3,68 +3,19 @@
 
 use std::path::PathBuf;
 
-use gpui::{Context, Focusable, PathPromptOptions, Window, WindowAppearance};
+use gpui::{Context, PathPromptOptions, Window};
 use lotype_core::Document;
 use lotype_export::{ExportMetadata, ExportScope};
 
 use super::app_window::AppWindow;
 use super::app_workspace::snapshot_workspace;
-use super::command_palette::{PaletteAction, matching_commands};
+use super::command_palette::PaletteAction;
 use super::export_dialog::ExportFormat;
 use super::format_timestamp;
 use crate::ai::{AiConfig, fetch_models, secret_account_for_workspace};
-use crate::prefs::{EditorFontChoice, ThemePreference};
+use crate::prefs::EditorFontChoice;
 
 impl AppWindow {
-    pub(crate) fn open_palette(
-        &mut self,
-        search_only: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.palette.open = true;
-        self.palette.search_only = search_only;
-        self.palette.query.clear();
-        self.palette.highlighted = 0;
-        self.palette
-            .input
-            .update(cx, |input, cx| input.set_value("", window, cx));
-        self.palette
-            .input
-            .read(cx)
-            .focus_handle(cx)
-            .focus(window, cx);
-        self.refresh_palette_hits();
-        cx.notify();
-    }
-
-    pub(crate) fn refresh_palette_hits(&mut self) {
-        if let Some(ws) = &self.workspace
-            && let Ok(guard) = ws.try_lock()
-        {
-            self.palette.hits = guard
-                .search(&self.palette.query, self.palette.tag_filter.as_deref(), 20)
-                .unwrap_or_default();
-        }
-    }
-
-    pub(crate) fn accept_palette_highlighted(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let hit_count = self.palette.hits.len();
-        if self.palette.highlighted < hit_count {
-            let id = self.palette.hits[self.palette.highlighted].page_id.clone();
-            self.run_palette_action(PaletteAction::OpenPage(id), window, cx);
-            return;
-        }
-        let cmds = matching_commands(&self.palette.query, self.palette.search_only);
-        if let Some((_, _, action)) = cmds.get(self.palette.highlighted.saturating_sub(hit_count)) {
-            self.run_palette_action(action.clone(), window, cx);
-        }
-    }
-
     pub(crate) fn run_palette_action(
         &mut self,
         action: PaletteAction,
@@ -85,13 +36,19 @@ impl AppWindow {
                 self.focus_mode = false;
             }
             PaletteAction::OpenExport => {
+                self.export_dialog.show_format_picker = true;
                 self.export_dialog.status = None;
                 self.export_dialog.open = true;
             }
             PaletteAction::OpenSettings => self.open_settings(window, cx),
             PaletteAction::MirrorMarkdown => self.mirror_all_markdown(window, cx),
             PaletteAction::ImportMarkdown => self.prompt_import_markdown(window, cx),
-            PaletteAction::SwitchWorkspace => self.show_welcome = true,
+            PaletteAction::SwitchWorkspace => {
+                self.flush_dirty_now(cx);
+                self.welcome_error = None;
+                self.show_welcome = true;
+                self.focus.focus(window, cx);
+            }
             PaletteAction::CycleFont => {
                 let next = match self.prefs.editor_font {
                     EditorFontChoice::Sans => EditorFontChoice::Serif,
@@ -120,9 +77,10 @@ impl AppWindow {
         self.settings_dialog
             .base_url_input
             .update(cx, |i, cx| i.set_value(base, window, cx));
-        self.settings_dialog
-            .api_key_input
-            .update(cx, |i, cx| i.set_value(api_key, window, cx));
+        self.settings_dialog.api_key_input.update(cx, |i, cx| {
+            i.set_value(api_key, window, cx);
+            i.set_masked(true, window, cx);
+        });
         self.settings_dialog
             .model_input
             .update(cx, |i, cx| i.set_value(model, window, cx));
@@ -207,93 +165,51 @@ impl AppWindow {
         };
         self.ai_config = cfg.clone();
         if let Some(ws) = self.workspace.clone() {
+            let epoch = self.workspace_epoch;
+            let waiters = self.flush_dirty_and_waiters(cx);
             let rt = self.runtime.clone();
             let json = cfg.to_json().unwrap_or_default();
             cx.spawn_in(window, async move |this, cx| {
+                for rx in waiters {
+                    let _ = rx.recv().await;
+                }
                 let _ = rt
                     .spawn(async move {
                         let ws = ws.lock().await;
                         ws.index().set_meta(AiConfig::META_KEY, &json)
                     })
                     .await;
+                let more_waiters = this
+                    .update_in(cx, |view, _, cx| {
+                        if view.workspace_epoch == epoch {
+                            view.flush_dirty_and_waiters(cx)
+                        } else {
+                            Vec::new()
+                        }
+                    })
+                    .unwrap_or_default();
+                for rx in more_waiters {
+                    let _ = rx.recv().await;
+                }
                 let _ = this.update_in(cx, |view, window, cx| {
-                    view.settings_dialog.status = Some("AI settings saved.".to_owned());
-                    view.flush_dirty_now(cx);
-                    view.save_state.cache.clear();
-                    if let Some(active) = view.active_page_id.clone() {
-                        view.open_page(active, window, cx);
+                    if view.workspace_epoch != epoch {
+                        return;
+                    }
+                    if view.save_state.has_dirty() {
+                        view.settings_dialog.status =
+                            Some("AI settings saved (unsaved page kept in memory).".to_owned());
+                    } else {
+                        view.settings_dialog.status = Some("AI settings saved.".to_owned());
+                        view.save_state.cache.clear();
+                        if let Some(active) = view.active_page_id.clone() {
+                            view.open_page(active, window, cx);
+                        }
                     }
                     cx.notify();
                 });
             })
             .detach();
         }
-    }
-
-    pub(crate) fn apply_theme_preference(&self, window: &mut Window, cx: &mut Context<Self>) {
-        match self.prefs.theme_preference {
-            ThemePreference::System => {
-                // Clear any forced NSApplication/native appearance so macOS tracks
-                // the system setting for native controls (including traffic lights).
-                cx.set_window_appearance(None);
-                gpui_component::Theme::sync_system_appearance(Some(window), cx);
-            }
-            ThemePreference::Light => {
-                cx.set_window_appearance(Some(WindowAppearance::Light));
-                gpui_component::Theme::change(gpui_component::ThemeMode::Light, Some(window), cx);
-            }
-            ThemePreference::Dark => {
-                cx.set_window_appearance(Some(WindowAppearance::Dark));
-                gpui_component::Theme::change(gpui_component::ThemeMode::Dark, Some(window), cx);
-            }
-        }
-        Self::apply_accent_colors(cx);
-    }
-
-    pub(crate) fn sync_system_theme(&self, window: &mut Window, cx: &mut Context<Self>) {
-        gpui_component::Theme::sync_system_appearance(Some(window), cx);
-        Self::apply_accent_colors(cx);
-    }
-
-    fn apply_accent_colors(cx: &mut Context<Self>) {
-        // Override gpui-component's default monochrome shadcn primary with a
-        // crisp native blue accent so primary CTAs stand out in Light and Dark mode.
-        gpui_component::Theme::update(cx, |theme| {
-            let (base, hover, active) = if theme.mode.is_dark() {
-                (
-                    gpui::rgb(0x3b82f6).into(),
-                    gpui::rgb(0x2563eb).into(),
-                    gpui::rgb(0x1d4ed8).into(),
-                )
-            } else {
-                (
-                    gpui::rgb(0x2563eb).into(),
-                    gpui::rgb(0x1d4ed8).into(),
-                    gpui::rgb(0x1e40af).into(),
-                )
-            };
-            let fg: gpui::Hsla = gpui::white();
-            theme.colors.primary = base;
-            theme.colors.primary_hover = hover;
-            theme.colors.primary_active = active;
-            theme.colors.primary_foreground = fg;
-            theme.colors.button_primary = base;
-            theme.colors.button_primary_hover = hover;
-            theme.colors.button_primary_active = active;
-            theme.colors.button_primary_foreground = fg;
-        });
-    }
-
-    pub(crate) fn set_theme_preference(
-        &mut self,
-        pref: ThemePreference,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.prefs.theme_preference = pref;
-        let _ = self.prefs.save();
-        self.apply_theme_preference(window, cx);
-        cx.notify();
     }
 
     pub(crate) fn set_editor_font(&mut self, font: EditorFontChoice, cx: &mut Context<Self>) {
@@ -355,9 +271,13 @@ impl AppWindow {
         let Some(ws) = self.workspace.clone() else {
             return;
         };
+        let waiters = self.flush_dirty_and_waiters(cx);
         let epoch = self.workspace_epoch;
         let rt = self.runtime.clone();
         cx.spawn(async move |this, cx| {
+            for rx in waiters {
+                let _ = rx.recv().await;
+            }
             let res = rt
                 .spawn(async move {
                     let ws = ws.lock().await;
@@ -425,6 +345,7 @@ impl AppWindow {
         else {
             return;
         };
+        let waiters = self.flush_dirty_and_waiters(cx);
         let default_name = self
             .active_page_meta()
             .map(|m| format!("{}.md", sanitize_filename(&m.title)))
@@ -436,9 +357,18 @@ impl AppWindow {
         let rt = self.runtime.clone();
 
         cx.spawn_in(window, async move |this, cx| {
+            for done in waiters {
+                let _ = done.recv().await;
+            }
             let Ok(Ok(Some(dest))) = rx.await else {
                 return;
             };
+            let more = this
+                .update_in(cx, |view, _, cx| view.flush_dirty_and_waiters(cx))
+                .unwrap_or_default();
+            for done in more {
+                let _ = done.recv().await;
+            }
             let res = rt
                 .spawn(async move {
                     let ws = ws.lock().await;
@@ -488,15 +418,29 @@ impl AppWindow {
         let dir = dirs::desktop_dir()
             .or_else(dirs::home_dir)
             .unwrap_or_else(|| PathBuf::from("."));
+        let waiters = self.flush_dirty_and_waiters(cx);
         let rx = cx.prompt_for_new_path(&dir, Some(&default_name));
         let rt = self.runtime.clone();
         self.export_dialog.status = Some("Exporting…".to_owned());
         cx.notify();
 
         cx.spawn_in(window, async move |this, cx| {
+            for done in waiters {
+                let _ = done.recv().await;
+            }
             let Ok(Ok(Some(dest))) = rx.await else {
+                let _ = this.update_in(cx, |view, _, cx| {
+                    view.export_dialog.status = None;
+                    cx.notify();
+                });
                 return;
             };
+            let more = this
+                .update_in(cx, |view, _, cx| view.flush_dirty_and_waiters(cx))
+                .unwrap_or_default();
+            for done in more {
+                let _ = done.recv().await;
+            }
             let res = rt
                 .spawn(async move {
                     let ws = ws.lock().await;

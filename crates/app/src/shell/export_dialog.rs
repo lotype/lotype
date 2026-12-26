@@ -2,7 +2,7 @@
 
 use gpui::{AnyElement, Context, MouseButton, Window, div, prelude::*, px};
 use gpui_component::button::{Button, ButtonVariants};
-use gpui_component::{ActiveTheme, Sizable, StyledExt, h_flex, v_flex};
+use gpui_component::{ActiveTheme, Disableable, Sizable, StyledExt, h_flex, v_flex};
 use lotype_export::{ExportFont, ExportOptions, ExportScope, Margins, PageSize};
 
 use super::AppWindow;
@@ -24,6 +24,8 @@ pub struct ExportDialogState {
     pub open: bool,
     /// Selected output format.
     pub format: ExportFormat,
+    /// Whether the dialog displays an explicit PDF / DOCX format selector.
+    pub show_format_picker: bool,
     /// Shared formatting options.
     pub options: ExportOptions,
     /// Last status or error message.
@@ -40,13 +42,41 @@ pub fn render_export_dialog(
         return None;
     }
     let state = view.export_dialog.clone();
+    let has_active_page = view.active_page_id.is_some();
     let border = cx.theme().border;
     let bg = cx.theme().popover;
     let muted = cx.theme().muted_foreground;
-    let modal_title = match state.format {
-        ExportFormat::Pdf => "Export to PDF",
-        ExportFormat::Docx => "Export to DOCX",
+    let modal_title = if state.show_format_picker {
+        "Export Document"
+    } else {
+        match state.format {
+            ExportFormat::Pdf => "Export to PDF",
+            ExportFormat::Docx => "Export to DOCX",
+        }
     };
+
+    let format_row = state.show_format_picker.then(|| {
+        h_flex()
+            .gap_2()
+            .child(exp_toggle(
+                "PDF",
+                state.format == ExportFormat::Pdf,
+                "exp-fmt-pdf",
+                cx.listener(|this, _, _, cx| {
+                    this.export_dialog.format = ExportFormat::Pdf;
+                    cx.notify();
+                }),
+            ))
+            .child(exp_toggle(
+                "DOCX",
+                state.format == ExportFormat::Docx,
+                "exp-fmt-docx",
+                cx.listener(|this, _, _, cx| {
+                    this.export_dialog.format = ExportFormat::Docx;
+                    cx.notify();
+                }),
+            ))
+    });
 
     let scope_row = h_flex()
         .gap_2()
@@ -219,6 +249,7 @@ pub fn render_export_dialog(
                     .bg(bg)
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .child(div().text_base().font_bold().child(modal_title))
+                    .children(format_row.map(|row| field("FORMAT", row)))
                     .child(field("SCOPE", scope_row))
                     .child(field("PAGE SIZE", size_row))
                     .child(field("MARGINS", margin_row))
@@ -227,6 +258,7 @@ pub fn render_export_dialog(
                     .children(
                         state
                             .status
+                            .or_else(|| (!has_active_page).then(|| "Open a page to export.".into()))
                             .map(|msg| div().text_xs().text_color(muted).child(msg)),
                     )
                     .child(
@@ -235,16 +267,21 @@ pub fn render_export_dialog(
                             .gap_2()
                             .pt_2()
                             .child(Button::new("exp-cancel").ghost().label("Cancel").on_click(
-                                cx.listener(|this, _, _, cx| {
+                                cx.listener(|this, _, window, cx| {
                                     this.export_dialog.open = false;
+                                    this.restore_editor_focus(window, cx);
                                     cx.notify();
                                 }),
                             ))
-                            .child(Button::new("exp-run").primary().label("Export…").on_click(
-                                cx.listener(|this, _, window, cx| {
-                                    this.run_export(window, cx);
-                                }),
-                            )),
+                            .child(
+                                Button::new("exp-run")
+                                    .primary()
+                                    .disabled(!has_active_page)
+                                    .label("Export…")
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.run_export(window, cx);
+                                    })),
+                            ),
                     ),
             )
             .into_any_element(),

@@ -26,6 +26,16 @@ impl AppWindow {
         };
         let key = event.keystroke.key.as_str();
 
+        if self.show_welcome || self.workspace.is_none() {
+            if key == "escape" && self.workspace.is_some() {
+                self.show_welcome = false;
+                self.restore_editor_focus(window, cx);
+                cx.notify();
+                cx.stop_propagation();
+            }
+            return;
+        }
+
         if key == "escape"
             && (self.palette.open
                 || self.export_dialog.open
@@ -117,6 +127,9 @@ impl AppWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.show_welcome || self.workspace.is_none() {
+            return;
+        }
         let mods = &event.keystroke.modifiers;
         let cmd = if cfg!(target_os = "macos") {
             mods.platform
@@ -164,6 +177,7 @@ impl AppWindow {
                 true
             }
             ("e", true, false) => {
+                self.export_dialog.show_format_picker = true;
                 self.export_dialog.status = None;
                 self.export_dialog.open = true;
                 cx.notify();
@@ -193,14 +207,14 @@ impl AppWindow {
     /// (matching standard tabbed macOS apps for `⌘W`).
     pub(crate) fn handle_close_shortcut(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.show_welcome || self.workspace.is_none() {
-            window.remove_window();
+            self.request_close_window(window, cx);
             return;
         }
         self.flush_dirty_now(cx);
         if let Some(id) = self.active_page_id.clone() {
             self.close_tab(id, window, cx);
         } else {
-            window.remove_window();
+            self.request_close_window(window, cx);
         }
     }
 

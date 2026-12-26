@@ -122,7 +122,7 @@ fn civil_from_days(z: i64) -> (i64, u32, u32) {
 
 /// Formats a short word count for a document.
 pub fn word_count(doc: &Document) -> usize {
-    doc.blocks()
+    lotype_workspace::wikilink::inline_content_blocks(doc)
         .into_iter()
         .filter_map(|id| doc.plain_text(id).ok())
         .map(|text| text.split_whitespace().count())

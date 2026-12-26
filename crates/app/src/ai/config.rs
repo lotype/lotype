@@ -34,13 +34,44 @@ impl AiConfig {
     }
 }
 
-/// Derives a stable OS secret-store account name scoped to `workspace_root`.
+/// Derives a stable OS secret-store account name scoped to `workspace_root`
+/// (canonicalized when present so relative or symlinked opens share the key).
 pub fn secret_account_for_workspace(workspace_root: &Path) -> String {
-    let key = workspace_root.to_string_lossy();
+    let canonical =
+        std::fs::canonicalize(workspace_root).unwrap_or_else(|_| workspace_root.to_path_buf());
+    let key = canonical.to_string_lossy();
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
     for byte in key.as_bytes() {
         hash ^= u64::from(*byte);
         hash = hash.wrapping_mul(0x0100_0000_01b3);
     }
     format!("ai-api-key-{hash:016x}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::secret_account_for_workspace;
+
+    #[test]
+    fn secret_account_normalizes_relative_and_symlink_paths() {
+        let dir = tempfile::tempdir().unwrap();
+        let real = dir.path().join("Notes");
+        std::fs::create_dir_all(&real).unwrap();
+        let relative = dir.path().join(".").join("Notes");
+        let canonical = std::fs::canonicalize(&real).unwrap();
+        assert_eq!(
+            secret_account_for_workspace(&relative),
+            secret_account_for_workspace(&canonical)
+        );
+
+        #[cfg(unix)]
+        {
+            let link = dir.path().join("NotesLink");
+            std::os::unix::fs::symlink(&real, &link).unwrap();
+            assert_eq!(
+                secret_account_for_workspace(&link),
+                secret_account_for_workspace(&canonical)
+            );
+        }
+    }
 }

@@ -4,6 +4,7 @@ use gpui::{AnyElement, Context, Focusable, Window, div, prelude::*, px};
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::input::Input;
 use gpui_component::{ActiveTheme, Sizable, StyledExt, h_flex, v_flex};
+use lotype_workspace::PageId;
 
 use super::emoji_picker::render_emoji_control;
 use super::{AppWindow, InspectorTab, format_timestamp};
@@ -34,7 +35,7 @@ pub fn render_inspector(
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.inspector_tab = tab;
                     if tab == InspectorTab::Backlinks {
-                        this.refresh_active_backlinks();
+                        this.refresh_active_backlinks(cx);
                     }
                     cx.notify();
                 }));
@@ -261,4 +262,62 @@ fn render_ai_tab(view: &AppWindow, muted: gpui::Hsla, cx: &mut Context<AppWindow
                 })),
         )
         .into_any_element()
+}
+
+impl AppWindow {
+    /// Renders the Notion/Craft-style page title, icon, tags, and updated date
+    /// header inside the scrollable editor canvas.
+    pub(crate) fn render_page_header(&self, page_id: &PageId, cx: &gpui::App) -> AnyElement {
+        let Some(meta) = self.page_meta(page_id) else {
+            return div().into_any_element();
+        };
+        let muted = cx.theme().muted_foreground;
+        v_flex()
+            .w_full()
+            .pt_8()
+            .pb_3()
+            .gap_2()
+            .child(
+                h_flex()
+                    .gap_2()
+                    .items_center()
+                    .children(
+                        meta.icon
+                            .clone()
+                            .filter(|i| !i.is_empty())
+                            .map(|icon| div().text_2xl().child(icon)),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_2xl()
+                            .font_bold()
+                            .text_color(cx.theme().foreground)
+                            .truncate()
+                            .child(if meta.title.trim().is_empty() {
+                                "Untitled".to_owned()
+                            } else {
+                                meta.title.clone()
+                            }),
+                    ),
+            )
+            .child(
+                h_flex()
+                    .gap_3()
+                    .text_xs()
+                    .text_color(muted)
+                    .when(!meta.tags.is_empty(), |r| {
+                        r.child(
+                            meta.tags
+                                .iter()
+                                .map(|t| format!("#{t}"))
+                                .collect::<Vec<_>>()
+                                .join("  "),
+                        )
+                    })
+                    .child(format!("Updated {}", format_timestamp(meta.updated_at))),
+            )
+            .into_any_element()
+    }
 }

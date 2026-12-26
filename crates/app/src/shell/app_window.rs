@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 
 use gpui::{Context, Entity, FocusHandle, Focusable, Render, Window, div, prelude::*, px};
 use gpui_component::input::{InputEvent, InputState};
-use gpui_component::{ActiveTheme, StyledExt, h_flex, v_flex};
+use gpui_component::{ActiveTheme, h_flex, v_flex};
 use lotype_core::Editor;
 use lotype_ui::{AiPanel, EditorView};
 use lotype_workspace::{Backlink, PageId, PageMeta, TreeNode, Workspace};
@@ -21,8 +21,9 @@ use super::page_menu::{PageMenuState, render_page_menu};
 use super::settings_dialog::{SettingsDialogState, render_settings_dialog};
 use super::sidebar::render_sidebar;
 use super::tabs::{render_more_menu, render_tab_bar};
+use super::vault_menu::render_vault_menu;
 use super::welcome::render_welcome;
-use super::{InspectorTab, OutlineEntry, extract_outline, format_timestamp, word_count};
+use super::{InspectorTab, OutlineEntry, extract_outline, word_count};
 use crate::ai::AiConfig;
 use crate::platform::{self, SecretStore};
 use crate::prefs::{AppPrefs, ThemePreference};
@@ -235,6 +236,7 @@ impl AppWindow {
         if let Some(path) = to_open {
             this.open_workspace_path(path, false, window, cx);
         }
+        this.register_lifecycle_hooks(window, cx);
         this.apply_theme_preference(window, cx);
         cx.observe_window_appearance(window, |this, window, cx| {
             if this.prefs.theme_preference == ThemePreference::System {
@@ -401,7 +403,7 @@ impl AppWindow {
             self.inspector_visible = true;
             self.inspector_tab = tab;
             if tab == InspectorTab::Backlinks {
-                self.refresh_active_backlinks();
+                self.refresh_active_backlinks(cx);
             }
         }
         cx.notify();
@@ -411,60 +413,6 @@ impl AppWindow {
         if let Some(editor) = &self.active_editor {
             editor.update(cx, |_, cx| cx.notify());
         }
-    }
-
-    pub(crate) fn render_page_header(&self, page_id: &PageId, cx: &gpui::App) -> gpui::AnyElement {
-        let Some(meta) = self.page_meta(page_id) else {
-            return div().into_any_element();
-        };
-        let muted = cx.theme().muted_foreground;
-        v_flex()
-            .w_full()
-            .pt_8()
-            .pb_3()
-            .gap_2()
-            .child(
-                h_flex()
-                    .gap_2()
-                    .items_center()
-                    .children(
-                        meta.icon
-                            .clone()
-                            .filter(|i| !i.is_empty())
-                            .map(|icon| div().text_2xl().child(icon)),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .text_2xl()
-                            .font_bold()
-                            .text_color(cx.theme().foreground)
-                            .truncate()
-                            .child(if meta.title.trim().is_empty() {
-                                "Untitled".to_owned()
-                            } else {
-                                meta.title.clone()
-                            }),
-                    ),
-            )
-            .child(
-                h_flex()
-                    .gap_3()
-                    .text_xs()
-                    .text_color(muted)
-                    .when(!meta.tags.is_empty(), |r| {
-                        r.child(
-                            meta.tags
-                                .iter()
-                                .map(|t| format!("#{t}"))
-                                .collect::<Vec<_>>()
-                                .join("  "),
-                        )
-                    })
-                    .child(format!("Updated {}", format_timestamp(meta.updated_at))),
-            )
-            .into_any_element()
     }
 
     fn render_editor_area(&self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -529,6 +477,7 @@ impl Render for AppWindow {
                 .on_action(cx.listener(|this, _: &super::CloseWindow, window, cx| {
                     this.handle_close_shortcut(window, cx);
                 }))
+                .capture_key_down(cx.listener(Self::handle_capture_key_down))
                 .on_key_down(cx.listener(Self::handle_key_down))
                 .child(render_welcome(self, window, cx))
                 .into_any_element();
@@ -546,15 +495,6 @@ impl Render for AppWindow {
             }))
             .capture_key_down(cx.listener(Self::handle_capture_key_down))
             .on_key_down(cx.listener(Self::handle_key_down))
-            .on_mouse_down(
-                gpui::MouseButton::Left,
-                cx.listener(|this, _, _, cx| {
-                    if this.vault_menu_open {
-                        this.vault_menu_open = false;
-                        cx.notify();
-                    }
-                }),
-            )
             .child(
                 h_flex()
                     .size_full()
@@ -575,6 +515,7 @@ impl Render for AppWindow {
                         row.child(render_inspector(self, window, cx))
                     }),
             )
+            .children(render_vault_menu(self, window, cx))
             .children(render_page_menu(self, window, cx))
             .children(render_more_menu(self, window, cx))
             .children(render_palette(self, window, cx))

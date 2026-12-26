@@ -19,7 +19,7 @@ impl AppWindow {
         editor: Entity<EditorView>,
         cx: &mut Context<Self>,
     ) {
-        self.save_state.dirty = Some((page_id, editor));
+        self.save_state.mark_dirty(page_id, editor);
         self.save_status_label = "Saving…".to_owned();
         let task = cx.spawn(async move |this, cx| {
             cx.background_executor()
@@ -33,53 +33,101 @@ impl AppWindow {
     }
 
     pub(crate) fn flush_dirty_now(&mut self, cx: &mut Context<Self>) {
-        let (Some((page_id, editor)), Some(ws)) =
-            (self.save_state.dirty.take(), self.workspace.clone())
-        else {
-            return;
-        };
+        let _ = self.flush_dirty_and_waiters(cx);
+    }
+
+    /// Exports all dirty page editors synchronously, dispatches FIFO-ordered
+    /// Tokio persistence tasks (protected against LRU eviction while in flight,
+    /// restoring dirty state on error), and returns completion receivers for all
+    /// currently in-flight saves.
+    pub(crate) fn flush_dirty_and_waiters(
+        &mut self,
+        cx: &mut Context<Self>,
+    ) -> Vec<async_channel::Receiver<()>> {
         self.save_state.pending_task = None;
-        let snapshot = editor.read(cx).editor().document().export_snapshot();
-        let Ok(bytes) = snapshot else {
-            return;
+        let Some(ws) = self.workspace.clone() else {
+            self.save_state.dirty.clear();
+            return self.save_state.active_waiters();
         };
-        let saved_id = page_id.clone();
-        let epoch = self.workspace_epoch;
-        let rt = self.runtime.clone();
-        let schema = build_schema();
-        cx.spawn(async move |this, cx| {
-            let res = rt
-                .spawn(async move {
-                    let mut ws = ws.lock().await;
-                    let doc = lotype_storage::restore_with_schema(schema, [bytes])?;
-                    ws.save_page_snapshot(&page_id, &doc).await?;
-                    let backlinks = ws.backlinks_to(&page_id).unwrap_or_default();
-                    let snap = snapshot_workspace(&ws);
-                    Ok::<_, lotype_workspace::WorkspaceError>((backlinks, snap))
-                })
-                .await;
-            let Ok(Ok((backlinks, snap))) = res else {
-                return;
-            };
-            let _ = this.update(cx, |view, cx| {
-                if view.workspace_epoch != epoch {
-                    return;
-                }
-                view.apply_snapshot(snap);
-                view.save_state
-                    .cache
-                    .update_backlinks(&saved_id, backlinks.clone());
-                if view.active_page_id.as_ref() == Some(&saved_id) {
-                    view.active_backlinks = backlinks;
-                    view.notify_active_editor(cx);
-                }
-                if view.save_state.dirty.is_none() {
-                    view.save_status_label = "Saved".to_owned();
-                }
+        let pending_dirty = std::mem::take(&mut self.save_state.dirty);
+        for (page_id, editor) in pending_dirty {
+            let Ok(bytes) = editor.read(cx).editor().document().export_snapshot() else {
+                self.save_state.restore_dirty_if_absent(page_id, editor);
+                self.save_status_label = "Save failed".to_owned();
                 cx.notify();
+                continue;
+            };
+            let (flight_id, done_tx, prev_waiters) =
+                self.save_state.begin_in_flight(page_id.clone());
+            let saved_id = page_id.clone();
+            let retry_editor = editor.clone();
+            let epoch = self.workspace_epoch;
+            let rt = self.runtime.clone();
+            let ws_task = ws.clone();
+            let schema = build_schema();
+
+            // Spawn eagerly on Tokio so app quit / window teardown never drops an in-flight commit.
+            let join = rt.spawn(async move {
+                let _done = done_tx;
+                for rx in prev_waiters {
+                    let _ = rx.recv().await;
+                }
+                let mut ws = ws_task.lock().await;
+                let doc = lotype_storage::restore_with_schema(schema, [bytes])?;
+                ws.save_page_snapshot(&page_id, &doc).await?;
+                let backlinks = ws.backlinks_to(&page_id).unwrap_or_default();
+                let snap = snapshot_workspace(&ws);
+                Ok::<_, lotype_workspace::WorkspaceError>((backlinks, snap))
             });
-        })
-        .detach();
+
+            cx.spawn(async move |this, cx| {
+                let res = join.await;
+                let _ = this.update(cx, |view, cx| {
+                    view.save_state.end_in_flight(flight_id);
+                    if view.workspace_epoch != epoch {
+                        return;
+                    }
+                    match res {
+                        Ok(Ok((backlinks, snap))) => {
+                            view.apply_snapshot(snap);
+                            view.save_state
+                                .cache
+                                .update_backlinks(&saved_id, backlinks.clone());
+                            if !view.open_tabs.contains(&saved_id)
+                                && view.active_page_id.as_ref() != Some(&saved_id)
+                                && !view.save_state.is_protected(&saved_id)
+                            {
+                                view.save_state.cache.remove(&saved_id);
+                            }
+                            if view.active_page_id.as_ref() == Some(&saved_id) {
+                                view.active_backlinks = backlinks;
+                                view.notify_active_editor(cx);
+                            }
+                            if !view.save_state.has_pending_saves() {
+                                view.save_status_label = "Saved".to_owned();
+                            }
+                        }
+                        Ok(Err(_)) | Err(_) => {
+                            let still_active = view
+                                .pages_cache
+                                .iter()
+                                .any(|p| p.id == saved_id && p.trashed_at.is_none());
+                            if still_active {
+                                view.save_state
+                                    .restore_dirty_if_absent(saved_id.clone(), retry_editor);
+                                if view.active_page_id.as_ref() == Some(&saved_id) {
+                                    view.save_state.last_version = None;
+                                }
+                                view.save_status_label = "Save failed".to_owned();
+                            }
+                        }
+                    }
+                    cx.notify();
+                });
+            })
+            .detach();
+        }
+        self.save_state.active_waiters()
     }
 
     pub(crate) fn rename_page(&mut self, page_id: PageId, title: String, cx: &mut Context<Self>) {
@@ -354,15 +402,15 @@ impl AppWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self
-            .save_state
+        let before = self.save_state.dirty.len();
+        self.save_state
             .dirty
-            .as_ref()
-            .is_some_and(|(dirty_id, _)| ids.contains(dirty_id))
-        {
-            self.save_state.dirty = None;
+            .retain(|(dirty_id, _)| !ids.contains(dirty_id));
+        if self.save_state.dirty.is_empty() && before > 0 {
             self.save_state.pending_task = None;
-            self.save_status_label = "Saved".to_owned();
+            if !self.save_state.has_in_flight() {
+                self.save_status_label = "Saved".to_owned();
+            }
         }
         prune_history(&mut self.history, &mut self.history_index, ids);
         for id in ids {
@@ -408,7 +456,9 @@ impl AppWindow {
             self.flush_dirty_now(cx);
         }
         self.open_tabs.retain(|id| id != &page_id);
-        self.save_state.cache.remove(&page_id);
+        if !self.save_state.is_protected(&page_id) {
+            self.save_state.cache.remove(&page_id);
+        }
         if self.active_page_id.as_ref() == Some(&page_id) {
             if let Some(next) = self.open_tabs.last().cloned() {
                 self.open_page(next, window, cx);
@@ -452,12 +502,33 @@ impl AppWindow {
         cx.notify();
     }
 
-    pub(crate) fn refresh_active_backlinks(&mut self) {
-        if let (Some(ws), Some(id)) = (&self.workspace, &self.active_page_id)
-            && let Ok(guard) = ws.try_lock()
-        {
-            self.active_backlinks = guard.backlinks_to(id).unwrap_or_default();
-        }
+    pub(crate) fn refresh_active_backlinks(&mut self, cx: &mut Context<Self>) {
+        let (Some(ws), Some(page_id)) = (self.workspace.clone(), self.active_page_id.clone())
+        else {
+            self.active_backlinks.clear();
+            return;
+        };
+        let epoch = self.workspace_epoch;
+        let rt = self.runtime.clone();
+        let query_id = page_id.clone();
+        cx.spawn(async move |this, cx| {
+            let res = rt
+                .spawn(async move {
+                    let ws = ws.lock().await;
+                    ws.backlinks_to(&query_id)
+                })
+                .await;
+            let _ = this.update(cx, |view, cx| {
+                if view.workspace_epoch != epoch || view.active_page_id.as_ref() != Some(&page_id) {
+                    return;
+                }
+                if let Ok(Ok(links)) = res {
+                    view.active_backlinks = links;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
     }
 }
 

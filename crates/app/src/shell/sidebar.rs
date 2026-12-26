@@ -14,7 +14,6 @@ use lotype_workspace::{PageId, TreeNode};
 use super::AppWindow;
 use super::page_menu::PageMenuState;
 use super::trash_section::render_trash_section;
-use super::vault_menu::render_vault_menu;
 use crate::icons::{self, icon};
 use crate::platform;
 
@@ -76,6 +75,7 @@ pub fn render_sidebar(
                 })
                 .icon(icon(icons::PANEL_LEFT_CLOSE).with_size(px(16.)))
                 .on_click(cx.listener(|this, _, _, cx| {
+                    this.vault_menu_open = false;
                     this.sidebar_visible = false;
                     cx.notify();
                 })),
@@ -110,7 +110,11 @@ pub fn render_sidebar(
                     .rounded_sm()
                     .bg(cx.theme().muted)
                     .text_color(muted)
-                    .child("⌘K"),
+                    .child(if cfg!(target_os = "macos") {
+                        "⌘K"
+                    } else {
+                        "Ctrl+K"
+                    }),
             ),
     );
 
@@ -215,72 +219,63 @@ pub fn render_sidebar(
 
     // Bottom footer matching reference design: VAULT NAME on the left,
     // ChevronsUpDown switcher + Settings gear icon inline on the right.
-    let vault_popover = view
-        .vault_menu_open
-        .then(|| render_vault_menu(view, &ws_name, cx));
-
-    let footer = div()
-        .relative()
-        .w_full()
-        .flex_none()
-        .children(vault_popover)
-        .child(
-            h_flex()
-                .w_full()
-                .h(px(42.))
-                .px_3()
-                .border_t_1()
-                .border_color(border)
-                .justify_between()
-                .items_center()
-                .gap_2()
-                .child(
-                    div()
-                        .id("vault-name-trigger")
-                        .flex_1()
-                        .min_w_0()
-                        .text_xs()
-                        .font_semibold()
-                        .truncate()
-                        .cursor_pointer()
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.vault_menu_open = !this.vault_menu_open;
-                            cx.notify();
-                        }))
-                        .child(ws_name.to_uppercase()),
-                )
-                .child(
-                    h_flex()
-                        .gap_1()
-                        .items_center()
-                        .child(
-                            Button::new("vault-switch-btn")
-                                .xsmall()
-                                .ghost()
-                                .tooltip("Switch workspace")
-                                .icon(icon(icons::CHEVRONS_UP_DOWN))
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.vault_menu_open = !this.vault_menu_open;
-                                    cx.notify();
-                                })),
-                        )
-                        .child(
-                            Button::new("sb-settings")
-                                .xsmall()
-                                .ghost()
-                                .tooltip(if cfg!(target_os = "macos") {
-                                    "Settings (⌘,)"
-                                } else {
-                                    "Settings (Ctrl+,)"
-                                })
-                                .icon(icon(icons::SETTINGS))
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.vault_menu_open = false;
-                                    this.open_settings(window, cx);
-                                })),
-                        ),
-                ),
-        );
+    let footer = div().w_full().flex_none().child(
+        h_flex()
+            .w_full()
+            .h(px(42.))
+            .px_3()
+            .border_t_1()
+            .border_color(border)
+            .justify_between()
+            .items_center()
+            .gap_2()
+            .child(
+                div()
+                    .id("vault-name-trigger")
+                    .flex_1()
+                    .min_w_0()
+                    .text_xs()
+                    .font_semibold()
+                    .truncate()
+                    .cursor_pointer()
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.vault_menu_open = !this.vault_menu_open;
+                        cx.notify();
+                    }))
+                    .child(ws_name.to_uppercase()),
+            )
+            .child(
+                h_flex()
+                    .gap_1()
+                    .items_center()
+                    .child(
+                        Button::new("vault-switch-btn")
+                            .xsmall()
+                            .ghost()
+                            .tooltip("Switch workspace")
+                            .icon(icon(icons::CHEVRONS_UP_DOWN))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.vault_menu_open = !this.vault_menu_open;
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        Button::new("sb-settings")
+                            .xsmall()
+                            .ghost()
+                            .tooltip(if cfg!(target_os = "macos") {
+                                "Settings (⌘,)"
+                            } else {
+                                "Settings (Ctrl+,)"
+                            })
+                            .icon(icon(icons::SETTINGS))
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.vault_menu_open = false;
+                                this.open_settings(window, cx);
+                            })),
+                    ),
+            ),
+    );
 
     v_flex()
         .w(px(view.sidebar_width))
