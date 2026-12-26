@@ -4,11 +4,12 @@ set -eu
 # Lotype single-binary installer (macOS first, Linux-ready).
 # Usage:
 #   curl -fsSL https://lotype.dev/install.sh | sh
-#   sh scripts/install.sh [--prefix DIR] [--no-app-bundle] [--from-file PATH]
+#   sh scripts/install.sh [--prefix DIR] [--no-app-bundle] [--from-file PATH] [--skip-checksum]
 
 PREFIX="${HOME}/.local"
 CREATE_APP_BUNDLE=1
 FROM_FILE=""
+SKIP_CHECKSUM=0
 TMP_DIR=""
 SCRIPT_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
 REPO="${LOTYPE_REPO:-lotype/lotype}"
@@ -17,6 +18,10 @@ VERSION="${LOTYPE_VERSION:-latest}"
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --prefix)
+      if [ "$#" -lt 2 ] || [ -z "$2" ]; then
+        echo "Missing argument for --prefix" >&2
+        exit 1
+      fi
       PREFIX="$2"
       shift 2
       ;;
@@ -25,11 +30,19 @@ while [ "$#" -gt 0 ]; do
       shift
       ;;
     --from-file)
+      if [ "$#" -lt 2 ] || [ -z "$2" ]; then
+        echo "Missing argument for --from-file" >&2
+        exit 1
+      fi
       FROM_FILE="$2"
       shift 2
       ;;
+    --skip-checksum)
+      SKIP_CHECKSUM=1
+      shift
+      ;;
     -h|--help)
-      echo "Usage: install.sh [--prefix DIR] [--no-app-bundle] [--from-file PATH]"
+      echo "Usage: install.sh [--prefix DIR] [--no-app-bundle] [--from-file PATH] [--skip-checksum]"
       exit 0
       ;;
     *)
@@ -86,17 +99,30 @@ else
   echo "Downloading ${BASE_URL}/${ARCHIVE}..."
   curl -fsSL "${BASE_URL}/${ARCHIVE}" -o "${TMP_DIR}/${ARCHIVE}"
 
-  if curl -fsSL "${BASE_URL}/${ARCHIVE}.sha256" -o "${TMP_DIR}/${ARCHIVE}.sha256" 2>/dev/null; then
+  if [ "$SKIP_CHECKSUM" -eq 1 ]; then
+    echo "Warning: skipping SHA-256 checksum verification (--skip-checksum)." >&2
+  else
+    if ! curl -fsSL "${BASE_URL}/${ARCHIVE}.sha256" -o "${TMP_DIR}/${ARCHIVE}.sha256"; then
+      echo "Failed to download checksum file ${BASE_URL}/${ARCHIVE}.sha256 (pass --skip-checksum to bypass)." >&2
+      exit 1
+    fi
     echo "Verifying checksum..."
     if command -v sha256sum >/dev/null 2>&1; then
       (cd "$TMP_DIR" && sha256sum -c "${ARCHIVE}.sha256")
     elif command -v shasum >/dev/null 2>&1; then
       EXPECTED="$(awk '{print $1}' "${TMP_DIR}/${ARCHIVE}.sha256")"
+      if [ -z "$EXPECTED" ]; then
+        echo "Checksum file is empty or malformed!" >&2
+        exit 1
+      fi
       ACTUAL="$(shasum -a 256 "${TMP_DIR}/${ARCHIVE}" | awk '{print $1}')"
       if [ "$EXPECTED" != "$ACTUAL" ]; then
         echo "Checksum mismatch!" >&2
         exit 1
       fi
+    else
+      echo "Neither sha256sum nor shasum is installed; cannot verify checksum (pass --skip-checksum to bypass)." >&2
+      exit 1
     fi
   fi
 
@@ -149,10 +175,8 @@ ${ICON_PLIST}
 </dict>
 </plist>
 EOF
-  cat > "${APP_DIR}/Contents/MacOS/lotype-launcher" <<EOF
-#!/bin/sh
-exec "${BIN_PATH}" "\$@"
-EOF
+  ESCAPED_BIN_PATH="$(printf '%s' "$BIN_PATH" | sed "s/'/'\\\\''/g")"
+  printf '#!/bin/sh\nexec '\''%s'\'' "$@"\n' "$ESCAPED_BIN_PATH" > "${APP_DIR}/Contents/MacOS/lotype-launcher"
   chmod +x "${APP_DIR}/Contents/MacOS/lotype-launcher"
   touch "$APP_DIR"
   echo "Created optional macOS app wrapper at ${APP_DIR}"
