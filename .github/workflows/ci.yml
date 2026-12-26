@@ -5,12 +5,20 @@ on:
     branches: [main]
   pull_request:
 
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 env:
   CARGO_TERM_COLOR: always
 
 jobs:
   test:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
       # Installs the toolchain pinned in rust-toolchain.toml, same as local.
@@ -28,27 +36,30 @@ jobs:
 
   commits:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
       # Same committed version as .githooks/commit-msg; rules live in committed.toml.
-      - uses: crate-ci/committed@v1.1.12
+      - uses: crate-ci/committed@02af07ed1d11ad69a96ab75f08c9831a4e2c00da # v1.1.12
         with:
           commits: ${{ github.event_name == 'pull_request' && format('{0}..{1}', github.event.pull_request.base.sha, github.event.pull_request.head.sha) || format('{0}..{1}', github.event.before, github.sha) }}
 
   deny:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
       - run: rustup toolchain install
-      - uses: taiki-e/install-action@v2
+      - uses: taiki-e/install-action@fa9a24974447b01f323a039fb99616ba813a2037 # v2
         with:
           tool: cargo-deny@0.21.0
       - run: cargo deny check
 
   msrv:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
       - run: rustup toolchain install 1.90 --profile minimal
@@ -57,11 +68,32 @@ jobs:
 
   semver:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
-      - run: rustup toolchain install
-      - uses: taiki-e/install-action@v2
         with:
-          tool: cargo-semver-checks
-      # Checks headless published crates against their latest crates.io baseline.
-      - run: cargo semver-checks check-release -p lotype-core -p lotype-storage -p lotype-ai -p lotype-server
+          fetch-depth: 0
+      - run: rustup toolchain install
+      - uses: taiki-e/install-action@fa9a24974447b01f323a039fb99616ba813a2037 # v2
+        with:
+          tool: cargo-semver-checks@0.52.0
+      # Checks headless published crates against crates.io once a stable tag exists,
+      # or against the latest git release tag (`--release-type minor`) during pre-releases.
+      - name: Check SemVer compatibility
+        shell: bash
+        run: |
+          set -euo pipefail
+          CRATES=(-p lotype-core -p lotype-storage -p lotype-ai -p lotype-server)
+          CURRENT_VER="$(sed -n 's/^version = "\([^"]*\)"/\1/p' Cargo.toml | head -n 1)"
+          if git tag -l 'v*' | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$' && [[ "$CURRENT_VER" != *-* ]]; then
+            cargo semver-checks check-release "${CRATES[@]}"
+          else
+            LATEST_TAG="$(git tag -l 'v*' --sort=-v:refname | head -n 1)"
+            if [[ -z "$LATEST_TAG" ]]; then
+              echo "No release tags found; skipping semver check."
+              exit 0
+            fi
+            cargo semver-checks check-release "${CRATES[@]}" \
+              --baseline-rev "$LATEST_TAG" \
+              --release-type minor
+          fi
