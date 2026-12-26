@@ -65,5 +65,20 @@ fn typesets_external_latex_fixtures_and_round_trips_markdown() {
         assert_eq!(ids.len(), 1, "{name}");
         assert_eq!(doc.block_type(ids[0]).unwrap(), BLOCK_TYPE, "{name}");
         assert_eq!(block_tex(&doc, ids[0]).as_deref(), Some(tex), "{name}");
+
+        let exported = doc.to_markdown();
+        let mut round_tripped = Document::new(schema.clone());
+        let rt_ids = round_tripped.insert_markdown(None, 0, &exported).unwrap();
+        assert_eq!(rt_ids.len(), 1, "{name}");
+        assert_eq!(
+            round_tripped.block_type(rt_ids[0]).unwrap(),
+            BLOCK_TYPE,
+            "{name}"
+        );
+        assert_eq!(
+            block_tex(&round_tripped, rt_ids[0]).as_deref(),
+            Some(tex),
+            "{name}"
+        );
     }
 }
