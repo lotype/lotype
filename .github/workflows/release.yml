@@ -1,0 +1,65 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    name: Build (${{ matrix.target }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-latest
+            target: aarch64-apple-darwin
+          - os: macos-latest
+            target: x86_64-apple-darwin
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install
+      - run: rustup target add ${{ matrix.target }}
+      - run: cargo build --release --locked -p lotype-app --target ${{ matrix.target }}
+      - name: Package archive and SHA-256 checksum
+        shell: bash
+        run: |
+          set -euo pipefail
+          ARCHIVE="lotype-${{ matrix.target }}.tar.gz"
+          STAGE="dist/stage-${{ matrix.target }}"
+          rm -rf "$STAGE"
+          mkdir -p "$STAGE" dist
+          cp "target/${{ matrix.target }}/release/lotype" "$STAGE/lotype"
+          chmod +x "$STAGE/lotype"
+          cp "crates/app/assets/Lotype.icns" "$STAGE/Lotype.icns"
+          tar -C "$STAGE" -czf "dist/${ARCHIVE}" lotype Lotype.icns
+          (cd dist && shasum -a 256 "${ARCHIVE}" > "${ARCHIVE}.sha256")
+      - uses: actions/upload-artifact@v4
+        with:
+          name: lotype-${{ matrix.target }}
+          path: |
+            dist/lotype-${{ matrix.target }}.tar.gz
+            dist/lotype-${{ matrix.target }}.tar.gz.sha256
+
+  publish-release:
+    name: Publish GitHub Release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: artifacts/*
+          generate_release_notes: true

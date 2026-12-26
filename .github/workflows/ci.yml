@@ -54,3 +54,14 @@ jobs:
       - run: rustup toolchain install 1.90 --profile minimal
       # lotype-ui/lotype-app (GPUI 1.98+) and lotype-export (Typst 1.92+) declare newer rust-versions.
       - run: cargo +1.90 check --workspace --exclude lotype-ui --exclude lotype-app --exclude lotype-export
+
+  semver:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-semver-checks
+      # Checks headless published crates against their latest crates.io baseline.
+      - run: cargo semver-checks check-release -p lotype-core -p lotype-storage -p lotype-ai -p lotype-server
