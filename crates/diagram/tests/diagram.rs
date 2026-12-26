@@ -324,5 +324,20 @@ fn renders_external_mermaid_fixtures_and_round_trips_markdown() {
             Some(source),
             "{name}"
         );
+
+        let exported = doc.to_markdown();
+        let mut round_tripped = Document::new(schema.clone());
+        let rt_ids = round_tripped.insert_markdown(None, 0, &exported).unwrap();
+        assert_eq!(rt_ids.len(), 1, "{name}");
+        assert_eq!(
+            round_tripped.block_type(rt_ids[0]).unwrap(),
+            BLOCK_TYPE,
+            "{name}"
+        );
+        assert_eq!(
+            block_source(&round_tripped, rt_ids[0]).as_deref(),
+            Some(source),
+            "{name}"
+        );
     }
 }
