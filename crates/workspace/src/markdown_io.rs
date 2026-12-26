@@ -51,10 +51,27 @@ pub fn parse_frontmatter(raw: &str) -> (ParsedFrontmatter, &str) {
     else {
         return (ParsedFrontmatter::default(), raw);
     };
+    if let Some(rest) = after_open
+        .strip_prefix("---\n")
+        .or_else(|| after_open.strip_prefix("---\r\n"))
+    {
+        return (
+            ParsedFrontmatter::default(),
+            rest.trim_start_matches(['\r', '\n']),
+        );
+    }
+    if after_open == "---" {
+        return (ParsedFrontmatter::default(), "");
+    }
     let end_marker = after_open
         .find("\n---\n")
         .map(|i| (i, 5))
-        .or_else(|| after_open.find("\n---\r\n").map(|i| (i, 6)));
+        .or_else(|| after_open.find("\n---\r\n").map(|i| (i, 6)))
+        .or_else(|| {
+            after_open
+                .strip_suffix("\n---")
+                .map(|prefix| (prefix.len(), 4))
+        });
     let Some((header_end, marker_len)) = end_marker else {
         return (ParsedFrontmatter::default(), raw);
     };
@@ -89,7 +106,7 @@ pub fn parse_frontmatter(raw: &str) -> (ParsedFrontmatter, &str) {
                 } else if let Some(inner) =
                     value.strip_prefix('[').and_then(|v| v.strip_suffix(']'))
                 {
-                    for part in inner.split(',') {
+                    for part in split_inline_array(inner) {
                         let tag = yaml_unquote(part.trim());
                         if !tag.is_empty() {
                             fm.tags.push(tag);
@@ -114,6 +131,19 @@ pub fn render_page_markdown(meta: &PageMeta, doc: &Document, manifest: &Manifest
     format!("{front}{body}")
 }
 
+/// Writes pre-rendered Markdown for `meta` into `vault_dir` and returns its path.
+pub fn write_mirrored_markdown(
+    vault_dir: &Path,
+    meta: &PageMeta,
+    markdown: &str,
+) -> Result<PathBuf> {
+    fs::create_dir_all(vault_dir)?;
+    let filename = mirror_filename(meta);
+    let path = vault_dir.join(filename);
+    fs::write(&path, markdown)?;
+    Ok(path)
+}
+
 /// Writes one mirrored `.md` file for `meta` into `vault_dir` and returns its path.
 pub fn write_mirrored_page(
     vault_dir: &Path,
@@ -121,12 +151,8 @@ pub fn write_mirrored_page(
     doc: &Document,
     manifest: &Manifest,
 ) -> Result<PathBuf> {
-    fs::create_dir_all(vault_dir)?;
-    let filename = mirror_filename(meta);
-    let path = vault_dir.join(filename);
     let markdown = render_page_markdown(meta, doc, manifest);
-    fs::write(&path, markdown)?;
-    Ok(path)
+    write_mirrored_markdown(vault_dir, meta, &markdown)
 }
 
 /// Computes a deterministic, cross-platform filename for a mirrored page.
@@ -189,15 +215,81 @@ fn slugify(title: &str) -> String {
     }
 }
 
+fn split_inline_array(inner: &str) -> Vec<&str> {
+    let mut parts = Vec::new();
+    let mut start = 0usize;
+    let mut quote: Option<char> = None;
+    let mut chars = inner.char_indices().peekable();
+    while let Some((idx, ch)) = chars.next() {
+        match quote {
+            Some('"') => {
+                if ch == '\\' {
+                    chars.next();
+                } else if ch == '"' {
+                    quote = None;
+                }
+            }
+            Some('\'') if ch == '\'' => {
+                if matches!(chars.peek(), Some((_, '\''))) {
+                    chars.next();
+                } else {
+                    quote = None;
+                }
+            }
+            None => match ch {
+                '"' | '\'' => quote = Some(ch),
+                ',' => {
+                    parts.push(&inner[start..idx]);
+                    start = idx + 1;
+                }
+                _ => {}
+            },
+            _ => {}
+        }
+    }
+    parts.push(&inner[start..]);
+    parts
+}
+
 fn yaml_quote(value: &str) -> String {
-    let escaped = value.replace('\\', "\\\\").replace('"', "\\\"");
+    let mut escaped = String::with_capacity(value.len());
+    for ch in value.chars() {
+        match ch {
+            '\\' => escaped.push_str("\\\\"),
+            '"' => escaped.push_str("\\\""),
+            '\n' => escaped.push_str("\\n"),
+            '\r' => escaped.push_str("\\r"),
+            '\t' => escaped.push_str("\\t"),
+            _ => escaped.push(ch),
+        }
+    }
     format!("\"{escaped}\"")
 }
 
 fn yaml_unquote(value: &str) -> String {
     let value = value.trim();
     if let Some(inner) = value.strip_prefix('"').and_then(|v| v.strip_suffix('"')) {
-        return inner.replace("\\\"", "\"").replace("\\\\", "\\");
+        let mut out = String::with_capacity(inner.len());
+        let mut chars = inner.chars();
+        while let Some(ch) = chars.next() {
+            if ch == '\\' {
+                match chars.next() {
+                    Some('\\') => out.push('\\'),
+                    Some('"') => out.push('"'),
+                    Some('n') => out.push('\n'),
+                    Some('r') => out.push('\r'),
+                    Some('t') => out.push('\t'),
+                    Some(other) => {
+                        out.push('\\');
+                        out.push(other);
+                    }
+                    None => out.push('\\'),
+                }
+            } else {
+                out.push(ch);
+            }
+        }
+        return out;
     }
     if let Some(inner) = value.strip_prefix('\'').and_then(|v| v.strip_suffix('\'')) {
         return inner.replace("''", "'");

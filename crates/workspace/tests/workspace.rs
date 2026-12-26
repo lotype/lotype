@@ -222,3 +222,190 @@ async fn trash_and_restore_survive_multiple_reopens_and_sqlite_compaction() {
         assert!(ws.manifest().page(&p2).is_none());
     }
 }
+
+#[tokio::test]
+async fn table_cells_are_indexed_for_fts_and_wikilink_backlinks() {
+    let dir = tempfile::tempdir().unwrap();
+    let ws_path = dir.path().join("Tables.lotypews");
+    let mut ws = Workspace::open_or_create(&ws_path, test_schema())
+        .await
+        .unwrap();
+    ws.seed_welcome_if_empty().await.unwrap();
+
+    // "Shortcuts & Tips" body is a Markdown table.
+    let cmd_hits = ws.search("Command Palette", None, 10).unwrap();
+    assert!(
+        cmd_hits.iter().any(|h| h.title == "Shortcuts & Tips"),
+        "expected table content match for Command Palette, got {cmd_hits:?}"
+    );
+    let bl_hits = ws.search("Backlinks", None, 10).unwrap();
+    assert!(
+        bl_hits.iter().any(|h| h.title == "Shortcuts & Tips"),
+        "expected table content match for Backlinks, got {bl_hits:?}"
+    );
+
+    let (target, _) = ws
+        .create_page(None, "Target Spec", Some("Target body"))
+        .await
+        .unwrap();
+    let (source, mut src_doc) = ws
+        .create_page(
+            None,
+            "Index Page",
+            Some("| Item | Link |\n| --- | --- |\n| Spec | See |\n"),
+        )
+        .await
+        .unwrap();
+    let table_id = src_doc
+        .blocks()
+        .into_iter()
+        .find(|id| src_doc.block_type(*id).ok().as_deref() == Some(block::TABLE))
+        .expect("table block");
+    let rows = src_doc.children(Some(table_id)).unwrap();
+    let cols = src_doc.columns(table_id).unwrap();
+    let cell = src_doc.cell(rows[1], cols[1]).unwrap();
+    let len = src_doc.plain_text(cell).unwrap().len();
+    let atom = wikilink::make_atom(target.id.as_str(), "Target Spec");
+    src_doc
+        .insert_spans(
+            cell,
+            len,
+            &[lotype_core::Span::atom(atom, Default::default())],
+        )
+        .unwrap();
+    ws.save_page_snapshot(&source.id, &src_doc).await.unwrap();
+
+    let backlinks = ws.backlinks_to(&target.id).unwrap();
+    assert_eq!(backlinks.len(), 1);
+    assert_eq!(backlinks[0].source_page_id, source.id);
+    assert!(backlinks[0].snippet.contains("See"));
+}
+
+#[tokio::test]
+async fn asset_bundle_rejects_traversal_drive_prefix_unsanitized_ext_and_symlinks() {
+    let dir = tempfile::tempdir().unwrap();
+    let ws_path = dir.path().join("Assets.lotypews");
+    let ws = Workspace::open_or_create(&ws_path, test_schema())
+        .await
+        .unwrap();
+    let bundle = ws.bundle();
+
+    // Traversal and Windows drive-prefix references are rejected.
+    assert!(
+        bundle
+            .resolve_asset("lotype://asset/../workspace.db")
+            .is_none()
+    );
+    assert!(
+        bundle
+            .resolve_asset("lotype://asset/C:secret.png")
+            .is_none()
+    );
+
+    // Unsanitized extensions are stripped.
+    let uri = bundle.store_asset_bytes(b"hello", Some("../evil")).unwrap();
+    let name = uri
+        .strip_prefix("lotype://asset/")
+        .expect("missing asset uri prefix");
+    assert!(
+        !name.contains('.') && !name.contains('/'),
+        "expected stripped extension, got {name}"
+    );
+    assert!(bundle.resolve_asset(&uri).is_some());
+
+    #[cfg(unix)]
+    {
+        use sha2::{Digest, Sha256};
+
+        let outside = dir.path().join("outside.txt");
+        std::fs::write(&outside, b"host secret").unwrap();
+        let link_path = bundle.assets_dir().join("escape.txt");
+        std::os::unix::fs::symlink(&outside, &link_path).unwrap();
+        assert!(bundle.resolve_asset("lotype://asset/escape.txt").is_none());
+
+        let payload = b"dangling payload";
+        let digest = Sha256::digest(payload);
+        let hash = hex::encode(&digest[..16]);
+        let dangling_target = dir.path().join("never-create.txt");
+        let dangling_link = bundle.assets_dir().join(format!("{hash}.txt"));
+        std::os::unix::fs::symlink(&dangling_target, &dangling_link).unwrap();
+        let err = bundle.store_asset_bytes(payload, Some("txt")).unwrap_err();
+        assert!(
+            matches!(err, lotype_workspace::WorkspaceError::InvalidBundle(_)),
+            "expected InvalidBundle, got {err:?}"
+        );
+        assert!(!dangling_target.exists());
+    }
+}
+
+#[tokio::test]
+async fn repeated_save_page_snapshot_keeps_single_sqlite_row() {
+    let dir = tempfile::tempdir().unwrap();
+    let ws_path = dir.path().join("Compact.lotypews");
+    let mut ws = Workspace::open_or_create(&ws_path, test_schema())
+        .await
+        .unwrap();
+    let (page, mut doc) = ws
+        .create_page(None, "Scratch", Some("start"))
+        .await
+        .unwrap();
+    let p = doc.blocks()[0];
+    for i in 1..=20 {
+        let len = doc.plain_text(p).unwrap().len();
+        doc.insert_text(p, len, &format!(" {i}")).unwrap();
+        ws.save_page_snapshot(&page.id, &doc).await.unwrap();
+    }
+
+    let conn = rusqlite::Connection::open(ws.bundle().db_path()).unwrap();
+    let count: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM lotype_updates WHERE doc = ?1",
+            [page.id.doc_id().as_str()],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(count, 1, "expected compacted single snapshot row");
+    drop(conn);
+    drop(ws);
+
+    let reopened = Workspace::open_existing(&ws_path, test_schema())
+        .await
+        .unwrap();
+    let loaded = reopened.load_page(&page.id).await.unwrap();
+    assert!(loaded.to_markdown().contains("19 20"));
+}
+
+#[tokio::test]
+async fn preassigned_wikilink_page_id_keeps_backlinks_across_renames() {
+    use lotype_workspace::PageId;
+
+    let dir = tempfile::tempdir().unwrap();
+    let ws_path = dir.path().join("Links.lotypews");
+    let mut ws = Workspace::open_or_create(&ws_path, test_schema())
+        .await
+        .unwrap();
+    let (source, mut src_doc) = ws.create_page(None, "Source", None).await.unwrap();
+    let target_id = PageId::generate();
+    let p = src_doc.insert_block(None, 0, block::PARAGRAPH).unwrap();
+    let atom = wikilink::make_atom(target_id.as_str(), "Future Page");
+    src_doc
+        .insert_spans(p, 0, &[lotype_core::Span::atom(atom, Default::default())])
+        .unwrap();
+    ws.save_page_snapshot(&source.id, &src_doc).await.unwrap();
+
+    let created = ws
+        .resolve_or_create_page(Some(&target_id), "Future Page")
+        .await
+        .unwrap();
+    assert_eq!(created.id, target_id);
+    assert_eq!(ws.backlinks_to(&target_id).unwrap().len(), 1);
+
+    ws.rename_page(&target_id, "Renamed Page").await.unwrap();
+    let resolved = ws
+        .resolve_or_create_page(Some(&target_id), "Future Page")
+        .await
+        .unwrap();
+    assert_eq!(resolved.id, target_id);
+    assert_eq!(resolved.title, "Renamed Page");
+    assert_eq!(ws.manifest().all_pages().len(), 2);
+}

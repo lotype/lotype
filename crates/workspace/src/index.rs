@@ -98,13 +98,31 @@ impl WorkspaceIndex {
 
     /// Re-indexes metadata, full-text body, and outgoing backlinks for `meta`.
     pub fn reindex_page(&self, meta: &PageMeta, doc: &Document) -> Result<()> {
-        let body = doc
-            .blocks()
+        let (body, links) = Self::extract_doc_payload(doc);
+        self.write_page_index(meta, &body, &links)
+    }
+
+    /// Extracts plain-text body and outgoing wikilinks from `doc` on the caller thread
+    /// so SQLite writes can run inside `spawn_blocking`.
+    pub(crate) fn extract_doc_payload(doc: &Document) -> (String, Vec<wikilink::ExtractedLink>) {
+        let body = wikilink::inline_content_blocks(doc)
             .into_iter()
             .filter_map(|id| doc.plain_text(id).ok())
+            .filter(|text| !text.is_empty())
             .collect::<Vec<_>>()
             .join("\n");
         let links = wikilink::extract_links(doc);
+        (body, links)
+    }
+
+    /// Writes pre-extracted document body and wikilinks into `pages_index`, `pages_fts`,
+    /// and `backlinks` inside a single SQLite transaction.
+    pub(crate) fn write_page_index(
+        &self,
+        meta: &PageMeta,
+        body: &str,
+        links: &[wikilink::ExtractedLink],
+    ) -> Result<()> {
         let tags_json =
             serde_json::to_string(&meta.tags).map_err(|e| WorkspaceError::Index(e.to_string()))?;
         let tags_text = meta.tags.join(" ");
@@ -150,9 +168,9 @@ impl WorkspaceIndex {
             for link in links {
                 stmt.execute(params![
                     meta.id.as_str(),
-                    link.target_page_id,
+                    &link.target_page_id,
                     link.block_id.to_string(),
-                    link.snippet
+                    &link.snippet
                 ])?;
             }
         }
@@ -235,7 +253,15 @@ impl WorkspaceIndex {
     ) -> Result<Vec<SearchHit>> {
         let conn = self.lock()?;
         let trimmed = query.trim();
-        let limit = i64::try_from(limit.max(1)).unwrap_or(50);
+        let normalized_tag = tag_filter
+            .map(|f| f.trim().trim_start_matches('#'))
+            .filter(|f| !f.is_empty());
+        let max_hits = limit.max(1);
+        let sql_limit = if normalized_tag.is_some() {
+            -1_i64
+        } else {
+            i64::try_from(max_hits).unwrap_or(50)
+        };
 
         if trimmed.is_empty() {
             let mut stmt = conn.prepare(
@@ -245,7 +271,7 @@ impl WorkspaceIndex {
                  ORDER BY updated_at DESC
                  LIMIT ?1",
             )?;
-            let rows = stmt.query_map([limit], |row| {
+            let rows = stmt.query_map([sql_limit], |row| {
                 let id: String = row.get(0)?;
                 let title: String = row.get(1)?;
                 let tags_json: String = row.get(2)?;
@@ -255,13 +281,16 @@ impl WorkspaceIndex {
             for row in rows {
                 let (id, title, tags_json) = row?;
                 let tags: Vec<String> = serde_json::from_str(&tags_json).unwrap_or_default();
-                if matches_tag(&tags, tag_filter) {
+                if matches_tag(&tags, normalized_tag) {
                     hits.push(SearchHit {
                         page_id: PageId::new(id),
                         title,
                         snippet: String::new(),
                         tags,
                     });
+                    if hits.len() >= max_hits {
+                        break;
+                    }
                 }
             }
             return Ok(hits);
@@ -279,7 +308,7 @@ impl WorkspaceIndex {
              ORDER BY bm25(pages_fts)
              LIMIT ?2",
         )?;
-        let rows = stmt.query_map(params![fts_query, limit], |row| {
+        let rows = stmt.query_map(params![fts_query, sql_limit], |row| {
             let id: String = row.get(0)?;
             let title: String = row.get(1)?;
             let snippet: String = row.get(2)?;
@@ -290,13 +319,16 @@ impl WorkspaceIndex {
         for row in rows {
             let (id, title, snippet, tags_json) = row?;
             let tags: Vec<String> = serde_json::from_str(&tags_json).unwrap_or_default();
-            if matches_tag(&tags, tag_filter) {
+            if matches_tag(&tags, normalized_tag) {
                 hits.push(SearchHit {
                     page_id: PageId::new(id),
                     title,
                     snippet,
                     tags,
                 });
+                if hits.len() >= max_hits {
+                    break;
+                }
             }
         }
         Ok(hits)
@@ -381,17 +413,12 @@ fn matches_tag(tags: &[String], filter: Option<&str>) -> bool {
     tags.iter().any(|t| t.eq_ignore_ascii_case(filter))
 }
 
-/// Converts arbitrary user input into a safe FTS5 prefix query.
+/// Converts arbitrary user input into a safe FTS5 prefix query matching `unicode61` tokens.
 fn build_fts_query(input: &str) -> String {
     input
-        .split_whitespace()
-        .filter_map(|token| {
-            let cleaned: String = token
-                .chars()
-                .filter(|c| c.is_alphanumeric() || *c == '_' || *c == '-')
-                .collect();
-            (!cleaned.is_empty()).then(|| format!("\"{cleaned}\"*"))
-        })
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|token| !token.is_empty())
+        .map(|token| format!("\"{token}\"*"))
         .collect::<Vec<_>>()
         .join(" ")
 }

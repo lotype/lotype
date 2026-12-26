@@ -66,10 +66,35 @@ fn plain_text(atom: &Atom) -> String {
     }
 }
 
+/// Returns every block holding inline content in reading order, expanding
+/// table blocks into their row-major cells while skipping `TABLE_ROW` containers.
+pub fn inline_content_blocks(doc: &Document) -> Vec<BlockId> {
+    let mut out = Vec::new();
+    for id in doc.blocks() {
+        match doc.block_type(id).ok().as_deref() {
+            Some(lotype_core::block::TABLE) => {
+                let (Ok(rows), Ok(cols)) = (doc.children(Some(id)), doc.columns(id)) else {
+                    continue;
+                };
+                for row_id in rows {
+                    for col_id in &cols {
+                        if let Ok(cell_id) = doc.cell(row_id, *col_id) {
+                            out.push(cell_id);
+                        }
+                    }
+                }
+            }
+            Some(lotype_core::block::TABLE_ROW) => {}
+            _ => out.push(id),
+        }
+    }
+    out
+}
+
 /// Extracts every `page_link` atom inside `doc` (including table cells).
 pub fn extract_links(doc: &Document) -> Vec<ExtractedLink> {
     let mut out = Vec::new();
-    for block_id in doc.blocks() {
+    for block_id in inline_content_blocks(doc) {
         let Ok(spans) = doc.spans(block_id) else {
             continue;
         };

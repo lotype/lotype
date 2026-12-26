@@ -52,8 +52,12 @@ impl PageId {
 
     /// Returns a short 8-char prefix suitable for disambiguating filenames.
     pub fn short(&self) -> &str {
-        let len = self.0.len().min(8);
-        &self.0[..len]
+        let end = self
+            .0
+            .char_indices()
+            .nth(8)
+            .map_or(self.0.len(), |(i, _)| i);
+        &self.0[..end]
     }
 }
 
@@ -200,31 +204,30 @@ impl Manifest {
         parent: Option<&PageId>,
         title: impl Into<String>,
     ) -> Result<PageMeta> {
+        if self.nodes.contains_key(&id) {
+            return Err(WorkspaceError::Manifest(format!(
+                "duplicate page id: {}",
+                id.as_str()
+            )));
+        }
         let tree = self.tree();
         let parent_id = match parent {
             Some(pid) => TreeParentId::Node(self.node_of(pid)?),
             None => TreeParentId::Root,
         };
-        let node = tree
-            .create(parent_id)
-            .map_err(|e| WorkspaceError::Manifest(e.to_string()))?;
+        let node = tree.create(parent_id).map_err(manifest_err)?;
         let now = now_millis();
         let title = title.into();
-        let meta = tree
-            .get_meta(node)
-            .map_err(|e| WorkspaceError::Manifest(e.to_string()))?;
+        let meta = tree.get_meta(node).map_err(manifest_err)?;
         meta.insert(KEY_PAGE_ID, id.as_str())
-            .map_err(|e| WorkspaceError::Manifest(e.to_string()))?;
+            .map_err(manifest_err)?;
         meta.insert(KEY_TITLE, title.as_str())
-            .map_err(|e| WorkspaceError::Manifest(e.to_string()))?;
-        meta.insert(KEY_FAVORITE, false)
-            .map_err(|e| WorkspaceError::Manifest(e.to_string()))?;
-        meta.insert(KEY_CREATED_AT, now)
-            .map_err(|e| WorkspaceError::Manifest(e.to_string()))?;
-        meta.insert(KEY_UPDATED_AT, now)
-            .map_err(|e| WorkspaceError::Manifest(e.to_string()))?;
+            .map_err(manifest_err)?;
+        meta.insert(KEY_FAVORITE, false).map_err(manifest_err)?;
+        meta.insert(KEY_CREATED_AT, now).map_err(manifest_err)?;
+        meta.insert(KEY_UPDATED_AT, now).map_err(manifest_err)?;
         meta.insert(KEY_TAGS, LoroValue::List(Vec::new().into()))
-            .map_err(|e| WorkspaceError::Manifest(e.to_string()))?;
+            .map_err(manifest_err)?;
         self.doc.commit();
         self.nodes.insert(id.clone(), node);
         Ok(PageMeta {
@@ -273,7 +276,7 @@ impl Manifest {
         let meta = self.meta_map(id)?;
         let title = title.into();
         meta.insert(KEY_TITLE, title.as_str())
-            .map_err(|e| WorkspaceError::Manifest(e.to_string()))?;
+            .map_err(manifest_err)?;
         touch(&meta)?;
         self.doc.commit();
         Ok(())
@@ -286,7 +289,7 @@ impl Manifest {
             Some(icon) => meta.insert(KEY_ICON, icon),
             None => meta.delete(KEY_ICON),
         }
-        .map_err(|e| WorkspaceError::Manifest(e.to_string()))?;
+        .map_err(manifest_err)?;
         touch(&meta)?;
         self.doc.commit();
         Ok(())
@@ -308,7 +311,7 @@ impl Manifest {
         }
         let values: Vec<LoroValue> = clean.iter().map(|t| LoroValue::from(t.as_str())).collect();
         meta.insert(KEY_TAGS, LoroValue::List(values.into()))
-            .map_err(|e| WorkspaceError::Manifest(e.to_string()))?;
+            .map_err(manifest_err)?;
         touch(&meta)?;
         self.doc.commit();
         Ok(clean)
@@ -317,8 +320,7 @@ impl Manifest {
     /// Toggles or sets whether a page is favorited.
     pub fn set_favorite(&mut self, id: &PageId, favorite: bool) -> Result<()> {
         let meta = self.meta_map(id)?;
-        meta.insert(KEY_FAVORITE, favorite)
-            .map_err(|e| WorkspaceError::Manifest(e.to_string()))?;
+        meta.insert(KEY_FAVORITE, favorite).map_err(manifest_err)?;
         touch(&meta)?;
         self.doc.commit();
         Ok(())
@@ -346,7 +348,7 @@ impl Manifest {
         };
         self.tree()
             .mov_to(node, parent_id, index)
-            .map_err(|e| WorkspaceError::Manifest(e.to_string()))?;
+            .map_err(manifest_err)?;
         self.doc.commit();
         Ok(())
     }
@@ -362,10 +364,8 @@ impl Manifest {
             if let Ok(meta) = tree.get_meta(node) {
                 let already_trashed = read_i64(&meta, KEY_TRASHED_AT).is_some();
                 if node == root || !already_trashed {
-                    meta.insert(KEY_TRASHED_AT, now)
-                        .map_err(|e| WorkspaceError::Manifest(e.to_string()))?;
-                    meta.insert(KEY_UPDATED_AT, now)
-                        .map_err(|e| WorkspaceError::Manifest(e.to_string()))?;
+                    meta.insert(KEY_TRASHED_AT, now).map_err(manifest_err)?;
+                    meta.insert(KEY_UPDATED_AT, now).map_err(manifest_err)?;
                     if let Some(pid) = read_string(&meta, KEY_PAGE_ID) {
                         affected.push(PageId::new(pid));
                     }
@@ -395,13 +395,10 @@ impl Manifest {
         };
         if parent_blocked {
             tree.mov_to(node, TreeParentId::Root, 0)
-                .map_err(|e| WorkspaceError::Manifest(e.to_string()))?;
+                .map_err(manifest_err)?;
         }
-        let meta = tree
-            .get_meta(node)
-            .map_err(|e| WorkspaceError::Manifest(e.to_string()))?;
-        meta.delete(KEY_TRASHED_AT)
-            .map_err(|e| WorkspaceError::Manifest(e.to_string()))?;
+        let meta = tree.get_meta(node).map_err(manifest_err)?;
+        meta.delete(KEY_TRASHED_AT).map_err(manifest_err)?;
         touch(&meta)?;
         self.doc.commit();
         Ok(())
@@ -412,9 +409,7 @@ impl Manifest {
         let node = self.node_of(id)?;
         let mut removed = Vec::new();
         self.collect_subtree_ids(node, &mut removed);
-        self.tree()
-            .delete(node)
-            .map_err(|e| WorkspaceError::Manifest(e.to_string()))?;
+        self.tree().delete(node).map_err(manifest_err)?;
         self.doc.commit();
         for rid in &removed {
             self.nodes.remove(rid);
@@ -520,9 +515,7 @@ impl Manifest {
 
     fn meta_map(&self, id: &PageId) -> Result<LoroMap> {
         let node = self.node_of(id)?;
-        self.tree()
-            .get_meta(node)
-            .map_err(|e| WorkspaceError::Manifest(e.to_string()))
+        self.tree().get_meta(node).map_err(manifest_err)
     }
 
     fn read_node_meta(&self, node: TreeID) -> Option<PageMeta> {
@@ -554,9 +547,13 @@ impl Default for Manifest {
     }
 }
 
+fn manifest_err(err: impl std::fmt::Display) -> WorkspaceError {
+    WorkspaceError::Manifest(err.to_string())
+}
+
 fn touch(meta: &LoroMap) -> Result<()> {
     meta.insert(KEY_UPDATED_AT, now_millis())
-        .map_err(|e| WorkspaceError::Manifest(e.to_string()))?;
+        .map_err(manifest_err)?;
     Ok(())
 }
 
