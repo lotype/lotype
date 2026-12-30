@@ -121,7 +121,7 @@ impl Editor {
         // shortcut: the fork is made anew once old drafts double its history; tune with real sessions.
         let limit = 2 * self.doc.doc.len_ops();
         let kept = self.fork.take().filter(|fork| fork.doc.len_ops() <= limit);
-        let fork = match kept {
+        let mut fork = match kept {
             Some(fork) => fork,
             None => {
                 let doc = LoroDoc::new();
@@ -131,6 +131,7 @@ impl Editor {
                 Document::from_loro(doc, self.doc.schema().clone())
             }
         };
+        fork.sync_foreign_marks(&self.doc.foreign_marks);
         let missing = self
             .doc
             .doc

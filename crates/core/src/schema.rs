@@ -516,6 +516,11 @@ impl Schema {
         self.marks.get(name)
     }
 
+    /// All marks registered on this schema.
+    pub fn mark_specs(&self) -> impl Iterator<Item = &MarkSpec> {
+        self.marks.values()
+    }
+
     pub(crate) fn style_config(&self) -> StyleConfigMap {
         let mut config = StyleConfigMap::new();
         for spec in self.marks.values() {
