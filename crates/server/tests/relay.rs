@@ -321,3 +321,134 @@ async fn unsupported_protocol_header_is_rejected_with_426() {
         other => panic!("expected 426 Upgrade Required, got: {other:?}"),
     }
 }
+
+async fn connect_manifest_peer(
+    address: std::net::SocketAddr,
+    token: &str,
+) -> tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>> {
+    use lotype_core::{
+        SYNC_CAP_SCHEMA_MANIFEST, SYNC_CAPABILITIES_HEADER, SYNC_PROTOCOL_HEADER,
+        SYNC_PROTOCOL_VERSION,
+    };
+    use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+
+    let mut req = format!("ws://{address}/docs/notes")
+        .into_client_request()
+        .unwrap();
+    req.headers_mut()
+        .insert("Authorization", format!("Bearer {token}").parse().unwrap());
+    req.headers_mut().insert(
+        SYNC_PROTOCOL_HEADER,
+        SYNC_PROTOCOL_VERSION.to_string().parse().unwrap(),
+    );
+    req.headers_mut().insert(
+        SYNC_CAPABILITIES_HEADER,
+        SYNC_CAP_SCHEMA_MANIFEST.parse().unwrap(),
+    );
+    connect_async(req).await.unwrap().0
+}
+
+async fn next_close_code(
+    socket: &mut tokio_tungstenite::WebSocketStream<
+        tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
+    >,
+) -> Option<u16> {
+    use futures_util::StreamExt;
+    let deadline = tokio::time::sleep(std::time::Duration::from_secs(5));
+    tokio::pin!(deadline);
+    loop {
+        tokio::select! {
+            _ = &mut deadline => panic!("timed out waiting for close frame"),
+            msg = socket.next() => match msg {
+                Some(Ok(Message::Close(frame))) => return frame.map(|f| u16::from(f.code)),
+                Some(Ok(_)) => continue,
+                Some(Err(_)) | None => return None,
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn reader_and_wrong_version_manifest_frames_close_with_policy() {
+    use lotype_core::{Expand, MarkSpec, Schema, SchemaManifest};
+
+    let address = relay(store()).await;
+    let valid_frame = SchemaManifest::from_schema(
+        &Schema::builtin().mark(MarkSpec::new("highlight", Expand::After)),
+    )
+    .encode_frame()
+    .unwrap();
+
+    // Negotiated reader cannot publish manifests.
+    let mut reader = connect_manifest_peer(address, "reader").await;
+    reader
+        .send(Message::Binary(valid_frame.into()))
+        .await
+        .unwrap();
+    assert_eq!(next_close_code(&mut reader).await, Some(POLICY));
+
+    // Writer sending a manifest with a mismatched protocol_version is closed.
+    let mut bad_manifest = SchemaManifest::from_schema(&Schema::builtin());
+    bad_manifest.protocol_version = 99;
+    let bad_frame = bad_manifest.encode_frame().unwrap();
+    let mut writer = connect_manifest_peer(address, "writer").await;
+    writer
+        .send(Message::Binary(bad_frame.into()))
+        .await
+        .unwrap();
+    assert_eq!(next_close_code(&mut writer).await, Some(POLICY));
+}
+
+#[tokio::test]
+async fn repeated_large_manifests_keep_room_functional() {
+    use futures_util::StreamExt;
+    use lotype_core::{
+        Expand, MAX_MANIFEST_BYTES, MarkManifest, SYNC_MANIFEST_TAG, SYNC_PROTOCOL_VERSION,
+        SchemaManifest,
+    };
+
+    let address = relay(store()).await;
+    let mut writer = connect_manifest_peer(address, "writer").await;
+
+    // Publish several batches of long mark names that together exceed MAX_MANIFEST_BYTES.
+    for batch in 0..4 {
+        let manifest = SchemaManifest {
+            protocol_version: SYNC_PROTOCOL_VERSION,
+            marks: (0..60)
+                .map(|i| MarkManifest {
+                    name: format!("b{batch}_m{i:03}_{}", "x".repeat(100)),
+                    expand: Expand::After,
+                })
+                .collect(),
+            blocks: Vec::new(),
+            inlines: Vec::new(),
+        };
+        let frame = manifest.encode_frame().unwrap();
+        assert!(frame.len() <= MAX_MANIFEST_BYTES + 1);
+        writer.send(Message::Binary(frame.into())).await.unwrap();
+    }
+
+    // A late-joining manifest-capable peer still receives a valid, decodable manifest greeting.
+    let mut late = connect_manifest_peer(address, "reader").await;
+    let greeting = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        while let Some(Ok(Message::Binary(bytes))) = late.next().await {
+            if bytes.first() == Some(&SYNC_MANIFEST_TAG) {
+                return SchemaManifest::decode_frame(&bytes)
+                    .expect("room manifest greeting must stay decodable")
+                    .expect("tag 4 must decode as manifest");
+            }
+        }
+        panic!("did not receive manifest greeting");
+    })
+    .await
+    .expect("timed out waiting for manifest greeting");
+    assert!(greeting.encode().unwrap().len() <= MAX_MANIFEST_BYTES);
+    assert!(!greeting.marks.is_empty());
+
+    // Normal document sync continues to work in the same room.
+    let (doc, _) = build(blocks![p!["still syncing"]]);
+    let editor = Peer::connect(address, "writer", doc).await;
+    let mut viewer = Peer::connect(address, "reader", empty()).await;
+    let text = editor.text();
+    viewer.until(|p| p.text() == text).await;
+}
