@@ -13,6 +13,9 @@ updates:
       # the pinned version here, and these advisories are already documented in
       # deny.toml because lotype-export only writes .docx files.
       - dependency-name: "zip"
+      # Transitive via typst 0.15.1 -> hayagriva 0.10.1 -> citationberg 0.7.0.
+      # Already ignored in deny.toml until upstream releases an updated chain.
+      - dependency-name: "quick-xml"
 
   - package-ecosystem: "github-actions"
     directory: "/"
