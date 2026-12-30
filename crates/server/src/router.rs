@@ -6,10 +6,14 @@ use axum::Router;
 use axum::extract::ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade, close_code};
 use axum::extract::{Path, State};
 use axum::http::header::AUTHORIZATION;
-use axum::http::{HeaderMap, StatusCode};
+use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::any;
-use lotype_core::{Presence, SyncMessage, SyncParts};
+use lotype_core::{
+    Presence, SYNC_CAP_SCHEMA_MANIFEST, SYNC_CAPABILITIES_HEADER, SYNC_MANIFEST_TAG,
+    SYNC_PROTOCOL_HEADER, SYNC_PROTOCOL_VERSION, SchemaManifest, SyncMessage, SyncParts,
+    header_has_capability,
+};
 
 use crate::room::{Room, Rooms};
 use crate::{Access, Authorizer, DocId, DocStore};
@@ -65,13 +69,29 @@ async fn connect<A: Authorizer, S: DocStore>(
     let Ok(access) = access else {
         return StatusCode::UNAUTHORIZED.into_response();
     };
+    let negotiated_protocol = match headers.get(SYNC_PROTOCOL_HEADER) {
+        Some(raw) => {
+            let parsed = raw.to_str().ok().and_then(|v| v.trim().parse::<u16>().ok());
+            if parsed != Some(SYNC_PROTOCOL_VERSION) {
+                return StatusCode::UPGRADE_REQUIRED.into_response();
+            }
+            true
+        }
+        None => false,
+    };
+    let schema_manifest = headers
+        .get(SYNC_CAPABILITIES_HEADER)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| header_has_capability(v, SYNC_CAP_SCHEMA_MANIFEST));
+
     let Ok(room) = relay.rooms.join(&relay.store, &doc).await else {
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
     };
-    upgrade.on_upgrade(move |socket| async move {
+    let mut response = upgrade.on_upgrade(move |socket| async move {
         let client = Client {
             id: relay.clients.fetch_add(1, Ordering::Relaxed),
             access,
+            schema_manifest,
             doc,
             room,
         };
@@ -79,12 +99,26 @@ async fn connect<A: Authorizer, S: DocStore>(
         // The others need not wait to stop hearing of it.
         let left = client.id.to_le_bytes().to_vec();
         client.room.publish(client.id, left);
-    })
+    });
+    if negotiated_protocol || schema_manifest {
+        let version = SYNC_PROTOCOL_VERSION.to_string();
+        if let Ok(value) = HeaderValue::from_str(&version) {
+            response.headers_mut().insert(SYNC_PROTOCOL_HEADER, value);
+        }
+    }
+    if schema_manifest {
+        response.headers_mut().insert(
+            SYNC_CAPABILITIES_HEADER,
+            HeaderValue::from_static(SYNC_CAP_SCHEMA_MANIFEST),
+        );
+    }
+    response
 }
 
 struct Client {
     id: u64,
     access: Access,
+    schema_manifest: bool,
     doc: DocId,
     room: Arc<Room>,
 }
@@ -119,7 +153,7 @@ impl Client {
     /// Talks to the client until it leaves or is closed.
     async fn serve(&self, mut socket: WebSocket, store: &impl DocStore) {
         // Listening before the greeting, so nothing falls between them.
-        let (mut relayed, mut greeting) = self.room.subscribe();
+        let (mut relayed, mut greeting) = self.room.subscribe(self.schema_manifest);
         // The answer to the version is an update, which is not for a reader to send.
         if self.access == Access::Write {
             let _stored = self.room.stored.lock().await;
@@ -157,6 +191,9 @@ impl Client {
                 }
                 message = relayed.recv() => match message {
                     Ok((from, bytes)) if from != self.id && !self.room.failed() => {
+                        if !self.schema_manifest && bytes.first() == Some(&SYNC_MANIFEST_TAG) {
+                            continue;
+                        }
                         if !send_sync(&mut socket, &bytes).await {
                             return;
                         }
@@ -182,6 +219,16 @@ impl Client {
         store: &impl DocStore,
     ) -> Result<Option<SyncMessage>, u16> {
         let room = &self.room;
+        if bytes.first() == Some(&SYNC_MANIFEST_TAG) {
+            if !self.schema_manifest {
+                return Err(close_code::POLICY);
+            }
+            let manifest = SchemaManifest::decode_frame(bytes)
+                .map_err(|_| close_code::POLICY)?
+                .ok_or(close_code::POLICY)?;
+            room.publish_manifest(self.id, manifest);
+            return Ok(None);
+        }
         let message = SyncMessage::decode(bytes).map_err(|_| close_code::POLICY)?;
         // Before its parts are kept: a reader's are never an update.
         let update = matches!(message, SyncMessage::Update(_) | SyncMessage::Part(_));
