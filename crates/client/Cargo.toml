@@ -1,0 +1,32 @@
+[package]
+name = "lotype-client"
+description = "Realtime WebSocket sync client for lotype-server with capability-negotiated schema manifests."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+homepage.workspace = true
+documentation.workspace = true
+repository.workspace = true
+keywords.workspace = true
+categories.workspace = true
+readme = "README.md"
+publish = false
+
+[features]
+default = []
+tls = ["tokio-tungstenite/rustls-tls-native-roots"]
+
+[dependencies]
+futures-util = { version = "0.3.34", default-features = false, features = ["sink"] }
+lotype-core.workspace = true
+tokio = { workspace = true, features = ["macros", "rt", "sync", "time"] }
+tokio-tungstenite = { version = "0.30.0", default-features = false, features = ["connect", "handshake"] }
+
+[dev-dependencies]
+axum = { version = "0.8.9", default-features = false, features = ["http1", "tokio"] }
+loro.workspace = true
+lotype-core = { workspace = true, features = ["test-support"] }
+lotype-server.workspace = true
+lotype-storage = { workspace = true, features = ["sqlite"] }
+tokio = { workspace = true, features = ["macros", "net", "rt-multi-thread", "time"] }
