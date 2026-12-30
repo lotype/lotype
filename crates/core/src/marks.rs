@@ -48,7 +48,11 @@ impl Document {
         };
 
         let expands = |name: &str, wanted: Expand| {
-            let expand = self.schema().mark_spec(name).map(|spec| spec.expand());
+            let expand = self
+                .schema()
+                .mark_spec(name)
+                .map(|spec| spec.expand())
+                .or_else(|| self.foreign_marks.get(name).copied());
             matches!(expand, Some(e) if e == wanted || e == Expand::Both)
         };
         let mut marks = BTreeMap::new();

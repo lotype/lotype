@@ -70,6 +70,7 @@ pub struct Document {
     /// the child last placed in it, as its index among the blocks and
     /// Loro's among all the children.
     pub(crate) places: Option<HashMap<TreeParentId, (usize, usize)>>,
+    pub(crate) foreign_marks: HashMap<String, crate::Expand>,
     schema: Schema,
 }
 
@@ -93,6 +94,7 @@ impl Document {
             draft: None,
             trash: HashSet::new(),
             places: None,
+            foreign_marks: HashMap::new(),
             schema,
         }
     }

@@ -81,4 +81,15 @@ impl Editor {
         self.selection = selection;
         result
     }
+
+    /// Returns the manifest describing this editor's local schema.
+    pub fn schema_manifest(&self) -> crate::SchemaManifest {
+        self.document().schema_manifest()
+    }
+
+    /// Registers expansion rules for foreign marks announced in `manifest`
+    /// without overriding any mark defined in the local schema.
+    pub fn merge_foreign_marks(&mut self, manifest: &crate::SchemaManifest) -> usize {
+        self.doc.merge_foreign_marks(manifest)
+    }
 }

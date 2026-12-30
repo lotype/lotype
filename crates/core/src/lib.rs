@@ -14,6 +14,7 @@ mod draft;
 mod editor;
 mod error;
 mod keymap;
+mod manifest;
 mod markdown;
 mod marks;
 mod order;
@@ -41,6 +42,11 @@ pub use document::{BlockId, Document, MAX_DEPTH};
 pub use editor::{Changes, Editor};
 pub use error::{Error, Result};
 pub use keymap::{Command, KeyBinding, default_keymap};
+pub use manifest::{
+    BlockManifest, MAX_MANIFEST_BYTES, MarkManifest, SYNC_CAP_SCHEMA_MANIFEST,
+    SYNC_CAPABILITIES_HEADER, SYNC_MANIFEST_TAG, SYNC_PROTOCOL_HEADER, SYNC_PROTOCOL_VERSION,
+    SchemaDiff, SchemaManifest, header_has_capability,
+};
 pub use presence::{Collaborator, MAX_PRESENCE_BYTES, PRESENCE_TIMEOUT, Presence};
 pub use schema::{
     BlockSpec, Content, Expand, InlineSpec, MAX_HEADING_LEVEL, MarkSpec, Role, Schema,
