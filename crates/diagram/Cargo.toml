@@ -16,7 +16,7 @@ readme = "README.md"
 all-features = true
 
 [dependencies]
-bezel-mermaid = "0.2.29"
+bezel-mermaid = "0.3.4"
 lotype-core.workspace = true
 gpui = { workspace = true, optional = true }
 gpui-component = { workspace = true, optional = true }

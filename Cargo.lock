@@ -597,9 +597,9 @@ checksum = "ac07cdecf99051d9a5238b80f35af32cdeba5b336e55d957b318b50137e18da5"
 
 [[package]]
 name = "bezel-mermaid"
-version = "0.2.37"
+version = "0.3.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "06fd2e5dfb04ebba1027ad4fc9366279e192bf2a7876bffc86ca791d8990903f"
+checksum = "1d11aa9503b68874768df2558521505f5c4cf3c5cd7b969a8f8e95f2d3533646"
 dependencies = [
  "chrono",
  "indexmap 2.14.2",
