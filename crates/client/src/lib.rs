@@ -10,7 +10,7 @@ mod session;
 use std::time::Duration;
 
 use lotype_core::{SchemaManifest, Version};
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch};
 use tokio::task::JoinHandle;
 
 /// Default maximum chunk size for outbound `SyncMessage::Part` frames (1 MiB).
@@ -18,6 +18,12 @@ pub const DEFAULT_PART_SIZE: usize = 1 << 20;
 
 /// Default maximum reassembled inbound update size (64 MiB).
 pub const DEFAULT_MAX_UPDATE_BYTES: usize = 64 << 20;
+
+/// Default timeout for establishing a WebSocket connection.
+pub const DEFAULT_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Default timeout for sending a WebSocket frame.
+pub const DEFAULT_SEND_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Configuration for a [`connect`] sync session.
 #[derive(Debug, Clone)]
@@ -38,6 +44,10 @@ pub struct ClientConfig {
     pub initial_backoff: Duration,
     /// Upper bound for exponential reconnect backoff.
     pub max_backoff: Duration,
+    /// Timeout for establishing a WebSocket connection.
+    pub connect_timeout: Duration,
+    /// Timeout for sending a WebSocket frame.
+    pub send_timeout: Duration,
 }
 
 impl ClientConfig {
@@ -52,6 +62,8 @@ impl ClientConfig {
             max_update_bytes: DEFAULT_MAX_UPDATE_BYTES,
             initial_backoff: Duration::from_millis(250),
             max_backoff: Duration::from_secs(15),
+            connect_timeout: DEFAULT_CONNECT_TIMEOUT,
+            send_timeout: DEFAULT_SEND_TIMEOUT,
         }
     }
 
@@ -71,6 +83,13 @@ impl ClientConfig {
     pub fn with_backoff(mut self, initial: Duration, max: Duration) -> Self {
         self.initial_backoff = initial;
         self.max_backoff = max.max(initial);
+        self
+    }
+
+    /// Overrides connection and frame send timeouts.
+    pub fn with_timeouts(mut self, connect: Duration, send: Duration) -> Self {
+        self.connect_timeout = connect;
+        self.send_timeout = send;
         self
     }
 }
@@ -105,6 +124,9 @@ pub enum ClientEvent {
     /// Connection status transitioned.
     Status(SyncStatus),
     /// WebSocket upgrade completed with the negotiated protocol and capability flags.
+    ///
+    /// Callers should resend [`ClientCommand::Version`] after every `Connected` event
+    /// so any server updates missed while disconnected are pulled immediately.
     Connected {
         /// Protocol version echoed by the server in `x-lotype-protocol`, if any.
         negotiated_protocol: Option<u16>,
@@ -141,19 +163,28 @@ pub struct SyncHandle {
     /// Inbound event stream for the owning thread.
     pub events: mpsc::UnboundedReceiver<ClientEvent>,
     commands: mpsc::UnboundedSender<ClientCommand>,
+    disconnect: watch::Sender<bool>,
     task: JoinHandle<()>,
 }
 
 impl SyncHandle {
     /// Queues a command to send on the active WebSocket connection.
     ///
+    /// Non-disconnect commands queued during reconnect backoff are buffered in FIFO
+    /// order and flushed after the next connection succeeds. Callers should still
+    /// resend [`ClientCommand::Version`] on each [`ClientEvent::Connected`].
+    ///
     /// Returns `false` if the background task has already stopped.
     pub fn send(&self, cmd: ClientCommand) -> bool {
+        if matches!(cmd, ClientCommand::Disconnect) {
+            let _ = self.disconnect.send(true);
+        }
         self.commands.send(cmd).is_ok()
     }
 
     /// Requests a graceful disconnect without waiting for the task to finish.
     pub fn disconnect(&self) {
+        let _ = self.disconnect.send(true);
         let _ = self.commands.send(ClientCommand::Disconnect);
     }
 
@@ -171,11 +202,13 @@ impl SyncHandle {
 /// Spawns a background WebSocket sync task on the current Tokio runtime.
 pub fn connect(config: ClientConfig) -> SyncHandle {
     let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
+    let (disconnect_tx, disconnect_rx) = watch::channel(false);
     let (evt_tx, evt_rx) = mpsc::unbounded_channel();
-    let task = tokio::spawn(session::run(config, cmd_rx, evt_tx));
+    let task = tokio::spawn(session::run(config, cmd_rx, disconnect_rx, evt_tx));
     SyncHandle {
         events: evt_rx,
         commands: cmd_tx,
+        disconnect: disconnect_tx,
         task,
     }
 }

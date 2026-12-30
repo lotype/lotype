@@ -281,3 +281,169 @@ async fn stops_retrying_on_401_426_and_1008() {
     reader.handle.join().await;
     writer.close().await;
 }
+
+#[tokio::test]
+async fn commands_queued_during_backoff_flush_after_reconnect() {
+    // Bind and immediately drop a listener to reserve an unused port so the client enters backoff.
+    let reserved = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = reserved.local_addr().unwrap();
+    drop(reserved);
+
+    let url = ws_url(addr, "queued-room");
+    let (doc_a, _) = build(blocks![p!["queued edit"]]);
+    let empty_version = Document::new(Schema::builtin()).version();
+    let update = doc_a.export_updates(&empty_version).unwrap();
+    let presence = Presence::publish(&doc_a, "Queued", 0x44_5566, None);
+
+    let mut a = TestClient::start(
+        url.clone(),
+        "writer",
+        Document::new(Schema::builtin()),
+        None,
+    );
+    // Wait until the first connection attempt fails and the client is in backoff.
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while let Some(evt) = a.handle.events.recv().await {
+            if matches!(evt, ClientEvent::Status(SyncStatus::Reconnecting { .. })) {
+                break;
+            }
+        }
+    })
+    .await
+    .expect("expected client to enter Reconnecting");
+
+    // Queue Update and Presence while disconnected/backing off.
+    assert!(a.handle.send(ClientCommand::Update(update)));
+    assert!(a.handle.send(ClientCommand::Presence(presence)));
+
+    // Bring up the relay on the same address.
+    let store = SqliteStore::open(":memory:").unwrap();
+    let listener = tokio::net::TcpListener::bind(addr).await.unwrap();
+    let app = axum::Router::new().nest("/docs", router(Tokens, store));
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+    let mut b = TestClient::start(url, "reader", Document::new(Schema::builtin()), None);
+    let expected = outline(&doc_a, None);
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while b.text() != expected
+            || !b
+                .presence
+                .collaborators(&b.doc)
+                .iter()
+                .any(|p| p.name == "Queued")
+        {
+            tokio::select! {
+                evt = a.handle.events.recv() => {
+                    if let Some(ClientEvent::Error(_)) = evt {
+                        continue;
+                    }
+                    if let Some(ClientEvent::Connected { .. }) = evt {
+                        a.sent = a.doc.version();
+                        assert!(a.handle.send(ClientCommand::Version(a.sent.clone())));
+                    }
+                }
+                _ = b.step() => {}
+            }
+        }
+    })
+    .await
+    .expect("queued commands were not delivered after reconnect");
+
+    a.close().await;
+    b.close().await;
+}
+
+#[tokio::test]
+async fn oversized_update_triggers_error_and_reconnect_without_remote_update() {
+    let (addr, _) = spawn_relay().await;
+    let url = ws_url(addr, "parts-room");
+
+    let empty_version = Document::new(Schema::builtin()).version();
+    let (seed, _) = build(blocks![p![
+        "this update is definitely longer than 16 bytes"
+    ]]);
+    let update = seed.export_updates(&empty_version).unwrap();
+    assert!(update.len() > 16);
+    let mut writer = TestClient::start(url.clone(), "writer", seed, None);
+    writer
+        .until(|c| c.statuses.contains(&SyncStatus::Connected))
+        .await;
+    assert!(writer.handle.send(ClientCommand::Update(update)));
+
+    let cfg = ClientConfig {
+        max_update_bytes: 16,
+        ..ClientConfig::new(url, "reader")
+            .with_backoff(Duration::from_millis(20), Duration::from_millis(80))
+    };
+    let mut reader = connect(cfg);
+
+    let mut saw_error = false;
+    let mut saw_reconnect = false;
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while !(saw_error && saw_reconnect) {
+            tokio::select! {
+                _ = writer.step() => {}
+                evt = reader.events.recv() => match evt.expect("reader event stream open") {
+                    ClientEvent::Connected { .. } => {
+                        assert!(reader.send(ClientCommand::Version(empty_version.clone())));
+                    }
+                    ClientEvent::Error(msg) if msg.contains("update receive error") => {
+                        saw_error = true;
+                    }
+                    ClientEvent::Status(SyncStatus::Reconnecting { .. }) => {
+                        saw_reconnect = true;
+                    }
+                    ClientEvent::RemoteUpdate(bytes) => {
+                        panic!("unexpected corrupt/oversized RemoteUpdate of {} bytes", bytes.len());
+                    }
+                    _ => {}
+                }
+            }
+        }
+    })
+    .await
+    .expect("expected oversized update error and reconnect");
+
+    reader.disconnect();
+    reader.join().await;
+    writer.close().await;
+}
+
+#[tokio::test]
+async fn disconnect_during_pending_connect_exits_promptly() {
+    // Accept TCP connections but never respond to the HTTP upgrade handshake.
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let _server = tokio::spawn(async move {
+        if let Ok((_stream, _)) = listener.accept().await {
+            tokio::time::sleep(Duration::from_secs(30)).await;
+        }
+    });
+
+    let cfg = ClientConfig::new(ws_url(addr, "stalled"), "writer")
+        .with_timeouts(Duration::from_secs(30), Duration::from_secs(30));
+    let mut handle = connect(cfg);
+
+    // Wait for Connecting before requesting disconnect.
+    let evt = tokio::time::timeout(Duration::from_secs(2), handle.events.recv())
+        .await
+        .expect("expected Connecting status")
+        .expect("event stream open");
+    assert_eq!(evt, ClientEvent::Status(SyncStatus::Connecting));
+
+    handle.disconnect();
+    let saw_disconnected = tokio::time::timeout(Duration::from_secs(2), async {
+        while let Some(evt) = handle.events.recv().await {
+            if evt == ClientEvent::Status(SyncStatus::Disconnected) {
+                return true;
+            }
+        }
+        false
+    })
+    .await
+    .expect("disconnect did not cancel pending connect promptly");
+    assert!(saw_disconnected);
+    tokio::time::timeout(Duration::from_secs(2), handle.join())
+        .await
+        .expect("task did not exit promptly");
+}
