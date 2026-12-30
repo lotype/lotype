@@ -1,5 +1,6 @@
 style = "conventional"
 subject_length = 72
+line_length = 0
 subject_capitalized = false
 allowed_types = ["build", "chore", "ci", "docs", "feat", "fix", "perf", "refactor", "revert", "style", "test"]
 merge_commit = false
