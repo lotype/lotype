@@ -26,7 +26,7 @@ Status: **alpha**. License: **MIT OR Apache-2.0**.
 | :--- | :--- |
 | **Product** | An SDK published on crates.io (9 crates at `v0.1.0-alpha.1`). `lotype-workspace`, `lotype-export`, and the reference desktop app (`lotype-app`) stay `publish = false`. |
 | **First-release consumers** | Rust/GPUI applications on macOS |
-| **First-release platform** | macOS first: Apple Silicon (`aarch64-apple-darwin`) and Intel (`x86_64-apple-darwin`), packaged as per-architecture release archives (`scripts/install.sh` is also Linux-ready). |
+| **First-release platform** | macOS 13.0+ (Ventura or later): Apple Silicon (`aarch64-apple-darwin`) and Intel (`x86_64-apple-darwin`), packaged as per-architecture release archives (`scripts/install.sh` is also Linux-ready). |
 | **First-release features** | Realtime collaboration, cross-block text selection, nested blocks, tables (no merged cells), AI (inline writing, selection suggestions, and whole-document chat) |
 | **Out of scope** | Windows, Linux, iOS, Swift consumers, video and audio blocks |
 
@@ -85,13 +85,8 @@ Workspace members today:
 | `lotype-math` | Block (`$$...$$` / ` ```math `) and inline (`$...$`) LaTeX equations with KaTeX typesetting (`katex-rs` + `katex-native`), custom macros, SVG export, and native GPUI vector views with baseline alignment & live preview (`gpui` feature) | `core`, `katex-native`, optional `ui`, `gpui-pre`, `gpui-component` |
 | `lotype-workspace` | *(internal, `publish = false`)* Headless workspace bundle manager, Loro manifest, `page_link` wikilinks, SQLite WAL FTS5 & backlinks index, one-way `.md` mirror/import | `core`, `storage`, `rusqlite`, `tokio` |
 | `lotype-export` | *(internal, `publish = false`)* Lossless IR exporter built directly from `lotype-core::Document` with DOCX (`docx-rs`) and embedded Typst PDF (`pdf` feature) | `core`, `diagram`, `math`, `docx-rs`, `image`, optional `typst` |
+| `lotype-client` | *(internal, `publish = false`)* Realtime WebSocket sync client connecting `lotype-core` documents to `lotype-server` with Option C upgrade handshake (`x-lotype-protocol`, `schema-manifest`) and reconnect backoff | `core`, `tokio`, `tokio-tungstenite` |
 | `lotype-app` | *(internal, `publish = false`, `lotype` binary)* Native GPUI desktop notes app wiring Tokio, OS secret store abstraction, OpenAI-compatible AI, and the workspace shell | `ui`, `code`, `diagram`, `math`, `ai`, `storage`, `workspace`, `export`, `gpui-pre`, `gpui-component`, `reqwest`, `keyring` |
-
-Planned and not yet workspace members:
-
-| Crate | Role | Milestone |
-| :--- | :--- | :--- |
-| `lotype-client` | Realtime WebSocket sync client connecting `lotype-app` to `lotype-server` with peer cursors/selections and presence | 7b |
 
 All dependencies point towards `core`. `core` never depends on GPUI, Tokio or any OS API.
 
@@ -284,6 +279,8 @@ trait DocStore {     // lotype-storage, which has one in SQLite
 | `Update` | A change, or the answer to `Version` | The answer to `Version`, and the other clients' changes |
 | `Part` | A chunk of an update before the final `Update` | The relay splits large updates into messages of at most 1 MiB |
 | `Presence` | The client's own state, or its leaving | Everyone's when the client connects, then the others' as they send it or leave, each under the number of its client |
+
+**Upgrade handshake & schema manifest (Option C).** To stay backward-compatible with `v0.1.0-alpha.1` and avoid breaking `SyncMessage`, protocol negotiation happens on the HTTP upgrade request: clients may send `x-lotype-protocol: 1` (unsupported versions are rejected with `426 Upgrade Required` before upgrade; omitting the header is treated as a legacy v0 client) and `x-lotype-capabilities: schema-manifest`. Only when the server echoes `x-lotype-capabilities: schema-manifest` on the `101` response may peers exchange compact binary `SchemaManifest` frames (tag `4`, capped at 16 KiB). The room merges manifests and relays new entries only to manifest-capable clients; receiving clients call `Document::merge_foreign_marks` so foreign marks adopt their declared `Expand` rule without overriding local schema specs. Legacy clients never receive tag `4` and are closed with `1008` if they send it unnegotiated.
 
 The relay caps each incoming update payload at 64 MiB, including every buffered `Part` and the final `Update`. Outbound updates are split into transport messages and can describe larger documents.
 
@@ -507,7 +504,7 @@ Current workspace membership in `Cargo.toml`:
 ```toml
 [workspace]
 resolver = "3"
-members = ["crates/ai", "crates/app", "crates/code", "crates/core", "crates/diagram", "crates/export", "crates/lotype", "crates/math", "crates/server", "crates/storage", "crates/ui", "crates/workspace"]
+members = ["crates/ai", "crates/app", "crates/client", "crates/code", "crates/core", "crates/diagram", "crates/export", "crates/lotype", "crates/math", "crates/server", "crates/storage", "crates/ui", "crates/workspace"]
 exclude = ["porting"]
 ```
 
@@ -515,7 +512,7 @@ exclude = ["porting"]
 
 ## 10. Milestones
 
-The numbered roadmap tracks the first release. Implementation through **7a** (plus the `lotype-code`, `lotype-diagram`, and `lotype-math` renderer crates) is in `main` and published at `v0.1.0-alpha.1` (9 SDK crates on crates.io); manual release verification checks are still pending. Milestone **7b** is the remaining planned milestone.
+The numbered roadmap tracks the first release. Implementation through **7a** (plus the `lotype-code`, `lotype-diagram`, and `lotype-math` renderer crates) is in `main` and published at `v0.1.0-alpha.1` (9 SDK crates on crates.io); manual release verification checks are still pending. Milestone **7b** has its headless `lotype-client` crate and Option C schema-manifest handshake in place; collaboration UI wiring in `lotype-app` remains.
 
 | # | Milestone | Status | Verified by |
 | :--- | :--- | :--- | :--- |
@@ -529,8 +526,8 @@ The numbered roadmap tracks the first release. Implementation through **7a** (pl
 | 6b | ui: inline writing prompt, selection suggestions, whole-document chat, read-only review, and AI cursor shared through presence | Done (code & tests) | `EditorTestContext` + `MockProvider`; relay E2E for AI presence |
 | 6c | performance: what editing a large document costs, measured and held to limits; a run of blocks placed without reading its siblings; the relay's imports and exports off the runtime's threads; and what a client lacks sent in parts | Done (code & tests) | `cargo bench -p lotype-core` against the limits below; E2E for a large document |
 | 6d | rich block extensions: `lotype-code` (Tree-sitter, Twoslash, LSP), `lotype-diagram` (`bezel-mermaid` + `.mmd` fixtures), `lotype-math` (KaTeX + `.tex` fixtures) | Done (code & tests) | `cargo test`, `#[gpui::test]`, fixture tests |
-| 7a | Local desktop notes app (`lotype` single binary via `curl`, macOS first / Linux-ready): workspace bundle, Loro manifest, wikilinks/backlinks, SQLite FTS5, built-in properties, Trash, one-way `.md` mirror/import, DOCX/PDF export (`lotype-export`), OpenAI-compatible AI + Keychain, familiar shell shortcuts, and macOS release workflow | Done (manual checklist pending) | Automated tests + manual checklist |
-| 7b | Realtime collaboration client (`lotype-client`, WebSocket to `lotype-server`) and collaboration UI (login, share page, peer cursors/selections) | Planned | Manual checklist |
+| 7a | Local desktop notes app (`lotype` single binary via `curl`, macOS 13.0+ first / Linux-ready): workspace bundle, Loro manifest, wikilinks/backlinks, SQLite FTS5, built-in properties, Trash, one-way `.md` mirror/import, DOCX/PDF export (`lotype-export`), OpenAI-compatible AI + Keychain, familiar shell shortcuts, and macOS release workflow | Done (manual checklist pending) | Automated tests + manual checklist |
+| 7b | Realtime collaboration client (`lotype-client`, Option C `x-lotype-protocol` / `schema-manifest` handshake to `lotype-server`) and collaboration UI (login, share page, peer cursors/selections) | In progress (headless client & handshake done; `lotype-app` UI pending) | `tokio::test` E2E + manual checklist |
 
 **Limits (milestone 6c).** In a release build, on the 2015 MacBook Pro (Core i7-5557U) these were measured on, at 5,000 paragraphs: a typed character within 1 ms (0.03 ms), and a command within 50 ms (Enter 24 ms, a paste of 20 blocks 46 ms); and 4,000 blocks of Markdown read into the middle of 16,000 within 250 ms (82 ms, where it took about a second). `crates/core/benches/large.rs` measures them. The limits are ours, set where the editor still answers at once; nothing measures a frame of the view yet, which milestone 7's checklist does by hand.
 
@@ -545,7 +542,7 @@ The numbered roadmap tracks the first release. Implementation through **7a** (pl
 | The view reads a provider's answer where it runs, on GPUI's executor: a stream that needs Tokio fails there | Said in `with_ai`: such a provider reads its stream on its own runtime and passes the events on through a channel, as `OpenAiProvider` in `lotype-app` does |
 | A model's edit is left out on accept when its block was changed or removed in the document meanwhile, however small the change | Accepted: what is accepted is what was reviewed. The session says how many were left out; merge the texts when that proves too strict |
 | The copy's undo history holds the edit being written, and each edit that makes a block rebuilds the editor's draft, about 50 ms at 5000 paragraphs, each time more of it comes | Open with the draft, above |
-| macOS 26 may be the last macOS release for Intel | Verify; this sets the deployment target and test matrix |
+| Minimum supported OS is macOS 13.0 (Ventura); macOS 26 may be the last macOS release for Intel | Pinned via `MACOSX_DEPLOYMENT_TARGET=13.0` in `release.yml` and `LSMinimumSystemVersion` in `install.sh`; re-evaluate Intel CI/test matrix when macOS 27 ships |
 | No performance baseline from the legacy Tauri app | Measure latency, open time, memory and scroll FPS |
 | `katex-native` is very new (0.1.1) | Fallback: keep `katex-rs` as the parser and write our own display list |
 | Builder markers `<a>`/`<b>` clash with literal `<a>`/`<b>` in test text | Accepted: test-only; write such text through the document API instead |
