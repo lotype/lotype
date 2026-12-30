@@ -429,17 +429,30 @@ impl Editor {
         self.pending_marks = None;
         while let Some(step) = self.undo_steps.back() {
             // A step with no net effect changes nothing. Go on to the one before it.
-            let mut after = self.reanchor(step.after.as_ref());
-            let (changed, cursors) = match history::change(&self.history, UndoOrRedo::Undo) {
+            let top_after = self.reanchor(step.after.as_ref());
+            let (changed, popped, cursors) = match history::change(&self.history, UndoOrRedo::Undo)
+            {
                 Ok(result) => result,
                 Err(error) => return Err(self.history_failed(error)),
             };
+            if popped == 0 {
+                self.undo_steps.clear();
+                return Ok(changed);
+            }
+            // Loro 1.21+ can skip dead top steps inside one undo() call, so pop
+            // the same count here to keep our selection stack aligned with Loro's.
+            let mut step = None;
+            for _ in 0..popped {
+                step = self.undo_steps.pop_back();
+            }
+            let Some(step) = step else {
+                return Ok(false);
+            };
+            let mut after = if popped == 1 { top_after } else { step.after };
             if let Some(after) = &mut after {
                 self.doc.record_cut(after);
             }
-            if let Some(step) = self.undo_steps.pop_back()
-                && changed
-            {
+            if changed {
                 self.restore(step.before.as_ref(), &cursors);
                 self.history
                     .set_top_redo_meta(history::meta(after.as_ref()));
@@ -456,17 +469,28 @@ impl Editor {
         self.finish_edit_group();
         self.pending_marks = None;
         while let Some(step) = self.redo_steps.last() {
-            let mut before = self.reanchor(step.before.as_ref());
-            let (changed, cursors) = match history::change(&self.history, UndoOrRedo::Redo) {
+            let top_before = self.reanchor(step.before.as_ref());
+            let (changed, popped, cursors) = match history::change(&self.history, UndoOrRedo::Redo)
+            {
                 Ok(result) => result,
                 Err(error) => return Err(self.history_failed(error)),
             };
+            if popped == 0 {
+                self.redo_steps.clear();
+                return Ok(changed);
+            }
+            let mut step = None;
+            for _ in 0..popped {
+                step = self.redo_steps.pop();
+            }
+            let Some(step) = step else {
+                return Ok(false);
+            };
+            let mut before = if popped == 1 { top_before } else { step.before };
             if let Some(before) = &mut before {
                 self.doc.record_cut(before);
             }
-            if let Some(step) = self.redo_steps.pop()
-                && changed
-            {
+            if changed {
                 self.restore(step.after.as_ref(), &cursors);
                 self.history
                     .set_top_undo_meta(history::meta(before.as_ref()));

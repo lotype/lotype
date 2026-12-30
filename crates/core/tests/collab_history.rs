@@ -66,8 +66,9 @@ fn two_peers_that_remove_and_restore_a_block_get_it_back_once() {
         editor.delete_selection().unwrap();
     }
     exchange(&mut a, &mut b);
-    assert!(a.undo().unwrap());
-    assert!(b.undo().unwrap());
+    // In loro 1.21+, only the peer whose concurrent tree move won LWW owns the node
+    // position and restores it on undo; the losing peer's undo is a no-op.
+    assert!(a.undo().unwrap() ^ b.undo().unwrap());
     exchange(&mut a, &mut b);
 
     assert_editor(&a, blocks![p!["keep"], p!["hello"]]);
