@@ -44,7 +44,7 @@ jobs:
           cp "crates/app/assets/Lotype.icns" "$STAGE/Lotype.icns"
           tar -C "$STAGE" -czf "dist/${ARCHIVE}" lotype Lotype.icns
           (cd dist && shasum -a 256 "${ARCHIVE}" > "${ARCHIVE}.sha256")
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: lotype-${{ matrix.target }}
           path: |
