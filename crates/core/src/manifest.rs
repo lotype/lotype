@@ -251,19 +251,32 @@ impl SchemaManifest {
     }
 
     /// Merges marks, blocks, and inline atom names from `other` into `self`
-    /// without overriding earlier entries.
+    /// without overriding earlier entries or exceeding protocol limits.
     ///
+    /// Invalid or `$`-prefixed names, duplicates, and entries that would push
+    /// the manifest past the per-section entry limit or [`MAX_MANIFEST_BYTES`] are skipped.
     /// Returns `true` if any new entry was added.
     pub fn merge(&mut self, other: &SchemaManifest) -> bool {
         let mut changed = self.merge_marks(other) > 0;
+        let mut size = self.encoded_size();
 
         let mut seen_blocks: HashSet<String> = self.blocks.iter().map(|b| b.name.clone()).collect();
         let mut blocks_changed = false;
         for block in &other.blocks {
-            if seen_blocks.insert(block.name.clone()) {
-                self.blocks.push(block.clone());
-                blocks_changed = true;
+            if self.blocks.len() >= MAX_ENTRIES {
+                break;
             }
+            if validate_name(&block.name).is_err() || seen_blocks.contains(&block.name) {
+                continue;
+            }
+            let entry_bytes = 4 + block.name.len();
+            if size.saturating_add(entry_bytes) > MAX_MANIFEST_BYTES {
+                continue;
+            }
+            seen_blocks.insert(block.name.clone());
+            self.blocks.push(block.clone());
+            size += entry_bytes;
+            blocks_changed = true;
         }
         if blocks_changed {
             self.blocks.sort_by(|a, b| a.name.cmp(&b.name));
@@ -273,9 +286,19 @@ impl SchemaManifest {
         let mut seen_inlines: HashSet<String> = self.inlines.iter().cloned().collect();
         let prev_inlines = self.inlines.len();
         for inline in &other.inlines {
-            if seen_inlines.insert(inline.clone()) {
-                self.inlines.push(inline.clone());
+            if self.inlines.len() >= MAX_ENTRIES {
+                break;
             }
+            if validate_name(inline).is_err() || seen_inlines.contains(inline) {
+                continue;
+            }
+            let entry_bytes = 2 + inline.len();
+            if size.saturating_add(entry_bytes) > MAX_MANIFEST_BYTES {
+                continue;
+            }
+            seen_inlines.insert(inline.clone());
+            self.inlines.push(inline.clone());
+            size += entry_bytes;
         }
         if self.inlines.len() > prev_inlines {
             self.inlines.sort();
@@ -284,20 +307,42 @@ impl SchemaManifest {
         changed
     }
 
-    /// Merges multiple manifests' mark expansion rules without dropping earlier entries.
+    /// Merges multiple manifests' mark expansion rules without dropping earlier
+    /// entries or exceeding protocol limits.
+    ///
+    /// Invalid or `$`-prefixed names, duplicates, and entries that would push
+    /// the manifest past the per-section entry limit or [`MAX_MANIFEST_BYTES`] are skipped.
     pub fn merge_marks(&mut self, other: &SchemaManifest) -> usize {
         let mut seen: HashSet<String> = self.marks.iter().map(|m| m.name.clone()).collect();
+        let mut size = self.encoded_size();
         let mut added = 0;
         for mark in &other.marks {
-            if seen.insert(mark.name.clone()) {
-                self.marks.push(mark.clone());
-                added += 1;
+            if self.marks.len() >= MAX_ENTRIES {
+                break;
             }
+            if validate_name(&mark.name).is_err() || seen.contains(&mark.name) {
+                continue;
+            }
+            let entry_bytes = 3 + mark.name.len();
+            if size.saturating_add(entry_bytes) > MAX_MANIFEST_BYTES {
+                continue;
+            }
+            seen.insert(mark.name.clone());
+            self.marks.push(mark.clone());
+            size += entry_bytes;
+            added += 1;
         }
         if added > 0 {
             self.marks.sort_by(|a, b| a.name.cmp(&b.name));
         }
         added
+    }
+
+    fn encoded_size(&self) -> usize {
+        let marks: usize = self.marks.iter().map(|m| 3 + m.name.len()).sum();
+        let blocks: usize = self.blocks.iter().map(|b| 4 + b.name.len()).sum();
+        let inlines: usize = self.inlines.iter().map(|n| 2 + n.len()).sum();
+        2 + 2 + marks + 2 + blocks + 2 + inlines
     }
 }
 
@@ -320,13 +365,15 @@ impl Document {
     }
 
     /// Registers expansion rules for foreign marks announced in `manifest`
-    /// without overriding any mark defined in the local schema.
+    /// without overriding any mark defined in the local schema or accepting
+    /// internal `$`-prefixed names.
     ///
     /// Returns the number of foreign marks newly learned or updated.
     pub fn merge_foreign_marks(&mut self, manifest: &SchemaManifest) -> usize {
         let mut changed = 0;
         for mark in &manifest.marks {
-            if self.schema().mark_spec(&mark.name).is_some() {
+            // Skip reserved internal names (e.g. `$atom`) even for in-memory manifests.
+            if mark.name.starts_with('$') || self.schema().mark_spec(&mark.name).is_some() {
                 continue;
             }
             if self.foreign_marks.insert(mark.name.clone(), mark.expand) != Some(mark.expand) {
@@ -381,11 +428,20 @@ fn put_count(out: &mut Vec<u8>, count: usize) -> Result<()> {
     Ok(())
 }
 
-fn put_name(out: &mut Vec<u8>, name: &str) -> Result<()> {
+fn validate_name(name: &str) -> Result<()> {
     let bytes = name.as_bytes();
     if bytes.is_empty() || bytes.len() > MAX_NAME_BYTES {
         return Err(invalid("invalid identifier length in schema manifest"));
     }
+    if name.starts_with('$') {
+        return Err(invalid("reserved identifier in schema manifest"));
+    }
+    Ok(())
+}
+
+fn put_name(out: &mut Vec<u8>, name: &str) -> Result<()> {
+    validate_name(name)?;
+    let bytes = name.as_bytes();
     let len = u16::try_from(bytes.len())
         .map_err(|_| invalid("identifier too long in schema manifest"))?;
     out.extend(len.to_le_bytes());
@@ -487,93 +543,12 @@ impl<'a> Reader<'a> {
             .split_at_checked(len)
             .ok_or_else(|| invalid("truncated schema manifest"))?;
         self.0 = rest;
-        std::str::from_utf8(chunk)
-            .map(str::to_owned)
-            .map_err(|_| invalid("invalid utf-8 in schema manifest"))
+        let name =
+            std::str::from_utf8(chunk).map_err(|_| invalid("invalid utf-8 in schema manifest"))?;
+        validate_name(name)?;
+        Ok(name.to_owned())
     }
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::{Atom, BlockSpec, Editor, InlineSpec, MarkSpec, Pos, Selection, blocks, p};
-
-    #[test]
-    fn round_trip_manifest_frame() {
-        let plain: fn(&Atom) -> String = |_| String::new();
-        let schema = Schema::builtin()
-            .block(BlockSpec::new("diagram", Content::Inline).with_role(Role::Code))
-            .mark(MarkSpec::new("highlight", Expand::Both).with_value())
-            .inline(InlineSpec::new("page_link", plain));
-        let manifest = SchemaManifest::from_schema(&schema);
-        let frame = manifest.encode_frame().unwrap();
-        assert_eq!(frame[0], SYNC_MANIFEST_TAG);
-        let decoded = SchemaManifest::decode_frame(&frame).unwrap().unwrap();
-        assert_eq!(decoded, manifest);
-        assert!(SchemaManifest::decode_frame(&[0, 1, 2]).unwrap().is_none());
-    }
-
-    #[test]
-    fn rejects_invalid_and_trailing_bytes() {
-        let manifest = SchemaManifest::from_schema(&Schema::builtin());
-        let mut bytes = manifest.encode().unwrap();
-        bytes.push(0);
-        assert!(SchemaManifest::decode(&bytes).is_err());
-        assert!(SchemaManifest::decode(&[]).is_err());
-        assert!(SchemaManifest::decode(&vec![0; MAX_MANIFEST_BYTES + 1]).is_err());
-    }
-
-    #[test]
-    fn merge_foreign_marks_updates_expand_without_overriding_local() {
-        let (mut doc, _) = crate::test_support::build(blocks![p!["ab"]]);
-        let block = doc.blocks()[0];
-        let peer_schema = Schema::builtin()
-            .mark(MarkSpec::new("highlight", Expand::After).with_value())
-            .mark(MarkSpec::new("bold", Expand::None))
-            .block(BlockSpec::new("diagram", Content::Inline).with_role(Role::Code));
-        let peer_manifest = SchemaManifest::from_schema(&peer_schema);
-
-        let diff = doc.schema_diff(&peer_manifest);
-        assert_eq!(diff.unknown_marks, ["highlight"]);
-        assert_eq!(diff.unknown_blocks, ["diagram"]);
-
-        // First mark the text with a foreign mark through raw Loro before learning its expand rule.
-        doc.raw_text(block)
-            .unwrap()
-            .mark(0..2, "highlight", "yellow")
-            .unwrap();
-        doc.commit();
-
-        assert_eq!(doc.merge_foreign_marks(&peer_manifest), 1);
-        // Re-merging the same manifest is a no-op.
-        assert_eq!(doc.merge_foreign_marks(&peer_manifest), 0);
-        // Local mark `bold` keeps its local Expand::After rule.
-        assert_eq!(
-            doc.schema().mark_spec("bold").unwrap().expand(),
-            Expand::After
-        );
-
-        let mut editor = Editor::new(doc);
-        editor
-            .set_selection(Some(Selection::caret(Pos::new(block, 2))))
-            .unwrap();
-        editor.insert_text("c").unwrap();
-        let spans = editor.document().spans(block).unwrap();
-        assert_eq!(spans.len(), 1);
-        assert_eq!(spans[0].text, "abc");
-        assert_eq!(spans[0].marks.get("highlight"), Some(&"yellow".into()));
-    }
-
-    #[test]
-    fn capability_header_matching() {
-        assert!(header_has_capability(
-            "schema-manifest",
-            SYNC_CAP_SCHEMA_MANIFEST
-        ));
-        assert!(header_has_capability(
-            "foo, Schema-Manifest , bar",
-            SYNC_CAP_SCHEMA_MANIFEST
-        ));
-        assert!(!header_has_capability("foo, bar", SYNC_CAP_SCHEMA_MANIFEST));
-    }
-}
+mod tests;
