@@ -147,15 +147,17 @@ impl Room {
     /// to manifest-capable clients.
     pub(crate) fn publish_manifest(&self, client: u64, incoming: SchemaManifest) {
         let mut slot = lock(&self.manifest);
-        let merged = slot.get_or_insert_with(|| SchemaManifest {
+        let mut candidate = slot.clone().unwrap_or_else(|| SchemaManifest {
             protocol_version: SYNC_PROTOCOL_VERSION,
             marks: Vec::new(),
             blocks: Vec::new(),
             inlines: Vec::new(),
         });
-        if merged.merge(&incoming)
-            && let Ok(frame) = merged.encode_frame()
+        // Commit only after encoding succeeds so the room manifest never gets stuck oversized.
+        if candidate.merge(&incoming)
+            && let Ok(frame) = candidate.encode_frame()
         {
+            *slot = Some(candidate);
             let _ = self.relay.send((client, Bytes::from(frame)));
         }
     }

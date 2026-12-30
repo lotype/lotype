@@ -220,12 +220,15 @@ impl Client {
     ) -> Result<Option<SyncMessage>, u16> {
         let room = &self.room;
         if bytes.first() == Some(&SYNC_MANIFEST_TAG) {
-            if !self.schema_manifest {
+            if !self.schema_manifest || self.access != Access::Write {
                 return Err(close_code::POLICY);
             }
             let manifest = SchemaManifest::decode_frame(bytes)
                 .map_err(|_| close_code::POLICY)?
                 .ok_or(close_code::POLICY)?;
+            if manifest.protocol_version != SYNC_PROTOCOL_VERSION {
+                return Err(close_code::POLICY);
+            }
             room.publish_manifest(self.id, manifest);
             return Ok(None);
         }
