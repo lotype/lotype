@@ -241,3 +241,83 @@ async fn a_large_document_comes_and_goes_in_parts() {
     assert!(reader.longest <= 1 << 20, "{} bytes in one", reader.longest);
     assert_eq!(stored(&store).await, writer.text());
 }
+
+#[tokio::test]
+async fn legacy_client_never_receives_manifest_frames_and_rejects_unnegotiated_tag_4() {
+    use lotype_core::{
+        MarkSpec, SYNC_CAP_SCHEMA_MANIFEST, SYNC_CAPABILITIES_HEADER, SYNC_PROTOCOL_HEADER,
+        SYNC_PROTOCOL_VERSION, Schema, SchemaManifest,
+    };
+    use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+
+    let address = relay(store()).await;
+    // Legacy client: sends neither protocol nor capability headers.
+    let mut legacy = Peer::connect(address, "reader", empty()).await;
+
+    // Negotiated client connects and sends a manifest with a custom mark.
+    let mut req = format!("ws://{address}/docs/notes")
+        .into_client_request()
+        .unwrap();
+    req.headers_mut()
+        .insert("Authorization", "Bearer writer".parse().unwrap());
+    req.headers_mut().insert(
+        SYNC_PROTOCOL_HEADER,
+        SYNC_PROTOCOL_VERSION.to_string().parse().unwrap(),
+    );
+    req.headers_mut().insert(
+        SYNC_CAPABILITIES_HEADER,
+        SYNC_CAP_SCHEMA_MANIFEST.parse().unwrap(),
+    );
+    let (mut modern, resp) = connect_async(req).await.unwrap();
+    assert_eq!(
+        resp.headers()
+            .get(SYNC_CAPABILITIES_HEADER)
+            .and_then(|v| v.to_str().ok()),
+        Some(SYNC_CAP_SCHEMA_MANIFEST)
+    );
+    let schema = Schema::builtin().mark(lotype_core::MarkSpec::new(
+        "highlight",
+        lotype_core::Expand::After,
+    ));
+    let frame = SchemaManifest::from_schema(&schema).encode_frame().unwrap();
+    modern.send(Message::Binary(frame.into())).await.unwrap();
+
+    // Legacy client should continue syncing normally without seeing tag 4.
+    let (doc, _) = build(blocks![p!["still works"]]);
+    let mut writer = Peer::connect(address, "writer", doc).await;
+    let text = writer.text();
+    legacy.until(|p| p.text() == text).await;
+
+    // Legacy client sending tag 4 without negotiating capability gets closed with POLICY (1008).
+    let manifest_bytes = SchemaManifest::from_schema(
+        &Schema::builtin().mark(MarkSpec::new("x", lotype_core::Expand::None)),
+    )
+    .encode_frame()
+    .unwrap();
+    legacy
+        .socket
+        .send(Message::Binary(manifest_bytes.into()))
+        .await
+        .unwrap();
+    assert_eq!(legacy.closed().await, Some(POLICY));
+    writer.settle().await;
+}
+
+#[tokio::test]
+async fn unsupported_protocol_header_is_rejected_with_426() {
+    use lotype_core::SYNC_PROTOCOL_HEADER;
+    use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+
+    let address = relay(store()).await;
+    let mut req = format!("ws://{address}/docs/notes")
+        .into_client_request()
+        .unwrap();
+    req.headers_mut()
+        .insert("Authorization", "Bearer writer".parse().unwrap());
+    req.headers_mut()
+        .insert(SYNC_PROTOCOL_HEADER, "99".parse().unwrap());
+    match connect_async(req).await {
+        Err(Error::Http(response)) => assert_eq!(response.status(), 426),
+        other => panic!("expected 426 Upgrade Required, got: {other:?}"),
+    }
+}

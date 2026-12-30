@@ -6,7 +6,9 @@ use std::time::Instant;
 
 use axum::body::Bytes;
 use axum::extract::ws::close_code;
-use lotype_core::{Document, Error, PRESENCE_TIMEOUT, SyncMessage, Version};
+use lotype_core::{
+    Document, Error, PRESENCE_TIMEOUT, SYNC_PROTOCOL_VERSION, SchemaManifest, SyncMessage, Version,
+};
 use lotype_storage::{DocId, DocStore, StoreError, restore};
 use tokio::sync::broadcast;
 
@@ -20,7 +22,7 @@ pub(crate) const EVERYONE: u64 = u64::MAX;
 /// What an update brought a room, and the client not to send it to.
 pub(crate) type Brought = (u64, Vec<u8>);
 
-/// An update or a presence on the relay, with the connection to skip.
+/// An update, presence, or schema manifest on the relay, with the connection to skip.
 pub(crate) type Relayed = (u64, Bytes);
 
 /// A document with clients connected, kept in memory while any is.
@@ -30,6 +32,8 @@ pub(crate) struct Room {
     /// What each client last said of itself, as the message the others
     /// got, and when.
     present: Mutex<HashMap<u64, (Bytes, Instant)>>,
+    /// Merged schema manifest announced by manifest-capable clients in this room.
+    manifest: Mutex<Option<SchemaManifest>>,
     /// Held from importing an update until it is stored, and to say what
     /// the room has: so nothing leaves the room that the store has not,
     /// and no update is on its way to the store when the room is given up.
@@ -55,6 +59,7 @@ impl Room {
         Ok(Self {
             doc: Mutex::new(Some(doc)),
             present: Mutex::default(),
+            manifest: Mutex::new(None),
             stored: tokio::sync::Mutex::default(),
             relay: broadcast::channel(BACKLOG).0,
             failed: AtomicBool::new(false),
@@ -138,25 +143,53 @@ impl Room {
         let _ = self.relay.send((client, message));
     }
 
-    /// Subscribes from the point at which the initial presence was read.
-    pub(crate) fn subscribe(&self) -> (broadcast::Receiver<Relayed>, Vec<Bytes>) {
-        self.subscribe_with(|| {})
+    /// Merges a peer's schema manifest into the room and relays any new entries
+    /// to manifest-capable clients.
+    pub(crate) fn publish_manifest(&self, client: u64, incoming: SchemaManifest) {
+        let mut slot = lock(&self.manifest);
+        let merged = slot.get_or_insert_with(|| SchemaManifest {
+            protocol_version: SYNC_PROTOCOL_VERSION,
+            marks: Vec::new(),
+            blocks: Vec::new(),
+            inlines: Vec::new(),
+        });
+        if merged.merge(&incoming)
+            && let Ok(frame) = merged.encode_frame()
+        {
+            let _ = self.relay.send((client, Bytes::from(frame)));
+        }
+    }
+
+    /// Subscribes from the point at which the initial presence (and optional
+    /// schema manifest) was read.
+    pub(crate) fn subscribe(
+        &self,
+        include_manifest: bool,
+    ) -> (broadcast::Receiver<Relayed>, Vec<Bytes>) {
+        self.subscribe_with(include_manifest, || {})
     }
 
     fn subscribe_with(
         &self,
+        include_manifest: bool,
         after_subscribe: impl FnOnce(),
     ) -> (broadcast::Receiver<Relayed>, Vec<Bytes>) {
         let present = lock(&self.present);
-        // publish holds the same lock through the send. Its event is either
-        // in the snapshot or queued after it, so an older event cannot
-        // overwrite a newer presence from the snapshot.
+        let manifest = lock(&self.manifest);
+        // publish and publish_manifest hold their locks through the send, so
+        // an older event cannot overtake a newer snapshot.
         let receiver = self.relay.subscribe();
         after_subscribe();
         let fresh = present
             .values()
             .filter(|(_, said)| said.elapsed() < PRESENCE_TIMEOUT);
-        let snapshot = fresh.map(|(message, _)| message.clone()).collect();
+        let mut snapshot: Vec<Bytes> = fresh.map(|(message, _)| message.clone()).collect();
+        if include_manifest
+            && let Some(merged) = manifest.as_ref()
+            && let Ok(frame) = merged.encode_frame()
+        {
+            snapshot.push(Bytes::from(frame));
+        }
         (receiver, snapshot)
     }
 
@@ -246,7 +279,7 @@ mod tests {
                 checked.send(blocked).unwrap();
                 room.publish(1, update);
             });
-            room.subscribe_with(|| {
+            room.subscribe_with(false, || {
                 subscribed.send(()).unwrap();
                 assert!(
                     publisher_waits
