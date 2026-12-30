@@ -1,0 +1,181 @@
+//! Realtime WebSocket sync client connecting `lotype-core` documents to
+//! `lotype-server`, with backward-compatible HTTP upgrade negotiation for
+//! [`SchemaManifest`] exchange.
+
+#![forbid(unsafe_code)]
+#![warn(missing_docs)]
+
+mod session;
+
+use std::time::Duration;
+
+use lotype_core::{SchemaManifest, Version};
+use tokio::sync::mpsc;
+use tokio::task::JoinHandle;
+
+/// Default maximum chunk size for outbound `SyncMessage::Part` frames (1 MiB).
+pub const DEFAULT_PART_SIZE: usize = 1 << 20;
+
+/// Default maximum reassembled inbound update size (64 MiB).
+pub const DEFAULT_MAX_UPDATE_BYTES: usize = 64 << 20;
+
+/// Configuration for a [`connect`] sync session.
+#[derive(Debug, Clone)]
+pub struct ClientConfig {
+    /// Full WebSocket endpoint URL for the target document (for example, `ws://127.0.0.1:8080/docs/my-page`).
+    pub url: String,
+    /// Bearer token sent in `Authorization: Bearer <token>`.
+    pub token: String,
+    /// Optional local schema manifest to advertise via `x-lotype-capabilities: schema-manifest`.
+    pub manifest: Option<SchemaManifest>,
+    /// Sync protocol version sent in `x-lotype-protocol`. Defaults to [`lotype_core::SYNC_PROTOCOL_VERSION`].
+    pub protocol_version: u16,
+    /// Maximum encoded frame size for outbound updates before splitting into `Part` frames.
+    pub part_size_bytes: usize,
+    /// Maximum payload size accepted when reassembling inbound `Part` + `Update` frames.
+    pub max_update_bytes: usize,
+    /// Initial reconnect backoff after a transient disconnect.
+    pub initial_backoff: Duration,
+    /// Upper bound for exponential reconnect backoff.
+    pub max_backoff: Duration,
+}
+
+impl ClientConfig {
+    /// Builds a configuration targeting `url` with bearer `token` and default limits.
+    pub fn new(url: impl Into<String>, token: impl Into<String>) -> Self {
+        Self {
+            url: url.into(),
+            token: token.into(),
+            manifest: None,
+            protocol_version: lotype_core::SYNC_PROTOCOL_VERSION,
+            part_size_bytes: DEFAULT_PART_SIZE,
+            max_update_bytes: DEFAULT_MAX_UPDATE_BYTES,
+            initial_backoff: Duration::from_millis(250),
+            max_backoff: Duration::from_secs(15),
+        }
+    }
+
+    /// Advertises `manifest` when the server negotiates the `schema-manifest` capability.
+    pub fn with_manifest(mut self, manifest: SchemaManifest) -> Self {
+        self.manifest = Some(manifest);
+        self
+    }
+
+    /// Overrides the advertised `x-lotype-protocol` version (useful for testing version rejection).
+    pub fn with_protocol_version(mut self, version: u16) -> Self {
+        self.protocol_version = version;
+        self
+    }
+
+    /// Overrides reconnect backoff bounds.
+    pub fn with_backoff(mut self, initial: Duration, max: Duration) -> Self {
+        self.initial_backoff = initial;
+        self.max_backoff = max.max(initial);
+        self
+    }
+}
+
+/// High-level lifecycle state of a sync connection.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SyncStatus {
+    /// Opening a WebSocket connection.
+    Connecting,
+    /// Connected and exchanging sync frames.
+    Connected,
+    /// Waiting to reconnect after a transient error or close code (`1011`/`1013`).
+    Reconnecting {
+        /// One-based reconnect attempt count.
+        attempt: u32,
+        /// Delay before the next dial attempt.
+        delay: Duration,
+    },
+    /// Rejected with HTTP `401 Unauthorized`; client stops retrying.
+    Unauthorized,
+    /// Rejected with HTTP `426 Upgrade Required`; client stops retrying.
+    UpgradeRequired,
+    /// Closed by the relay with WebSocket code `1008` (policy); client stops retrying.
+    PolicyClosed,
+    /// Closed cleanly after [`ClientCommand::Disconnect`].
+    Disconnected,
+}
+
+/// Events emitted by the background sync task to the owning document/UI thread.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ClientEvent {
+    /// Connection status transitioned.
+    Status(SyncStatus),
+    /// WebSocket upgrade completed with the negotiated protocol and capability flags.
+    Connected {
+        /// Protocol version echoed by the server in `x-lotype-protocol`, if any.
+        negotiated_protocol: Option<u16>,
+        /// Whether the server opted into `schema-manifest` frames (tag `4`).
+        schema_manifest: bool,
+    },
+    /// The server asked for updates missing since `Version` (writers only).
+    ServerVersion(Version),
+    /// Reassembled document update bytes ready for `Editor::import` / `Document::import`.
+    RemoteUpdate(Vec<u8>),
+    /// Presence payload ready for `Presence::apply`.
+    RemotePresence(Vec<u8>),
+    /// Merged or peer schema manifest received on a manifest-negotiated connection.
+    RemoteManifest(SchemaManifest),
+    /// The sync task could not decode a frame or hit an unexpected transport error.
+    Error(String),
+}
+
+/// Commands sent from the owning document/UI thread to the background sync task.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ClientCommand {
+    /// Requests updates the client lacks since the given [`Version`].
+    Version(Version),
+    /// Sends a local document update delta (split automatically into `Part` frames if large).
+    Update(Vec<u8>),
+    /// Sends an encoded presence packet.
+    Presence(Vec<u8>),
+    /// Gracefully closes the connection and stops reconnecting.
+    Disconnect,
+}
+
+/// Handle to a running background sync session.
+pub struct SyncHandle {
+    /// Inbound event stream for the owning thread.
+    pub events: mpsc::UnboundedReceiver<ClientEvent>,
+    commands: mpsc::UnboundedSender<ClientCommand>,
+    task: JoinHandle<()>,
+}
+
+impl SyncHandle {
+    /// Queues a command to send on the active WebSocket connection.
+    ///
+    /// Returns `false` if the background task has already stopped.
+    pub fn send(&self, cmd: ClientCommand) -> bool {
+        self.commands.send(cmd).is_ok()
+    }
+
+    /// Requests a graceful disconnect without waiting for the task to finish.
+    pub fn disconnect(&self) {
+        let _ = self.commands.send(ClientCommand::Disconnect);
+    }
+
+    /// Waits for the background sync task to exit.
+    pub async fn join(self) {
+        let _ = self.task.await;
+    }
+
+    /// Aborts the background sync task immediately.
+    pub fn abort(&self) {
+        self.task.abort();
+    }
+}
+
+/// Spawns a background WebSocket sync task on the current Tokio runtime.
+pub fn connect(config: ClientConfig) -> SyncHandle {
+    let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
+    let (evt_tx, evt_rx) = mpsc::unbounded_channel();
+    let task = tokio::spawn(session::run(config, cmd_rx, evt_tx));
+    SyncHandle {
+        events: evt_rx,
+        commands: cmd_tx,
+        task,
+    }
+}
