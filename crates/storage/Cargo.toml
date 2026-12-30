@@ -17,7 +17,7 @@ all-features = true
 
 [dependencies]
 lotype-core.workspace = true
-rusqlite = { version = "0.43.0", features = ["bundled"], optional = true }
+rusqlite = { version = "0.44.0", features = ["bundled"], optional = true }
 tokio = { workspace = true, features = ["rt", "sync", "time"], optional = true }
 
 [features]
