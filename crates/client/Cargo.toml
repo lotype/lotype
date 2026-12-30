@@ -15,11 +15,12 @@ publish = false
 
 [features]
 default = []
-tls = ["tokio-tungstenite/rustls-tls-native-roots"]
+tls = ["tokio-tungstenite/rustls-tls-native-roots", "dep:rustls"]
 
 [dependencies]
 futures-util = { version = "0.3.34", default-features = false, features = ["sink"] }
 lotype-core.workspace = true
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"], optional = true }
 tokio = { workspace = true, features = ["macros", "rt", "sync", "time"] }
 tokio-tungstenite = { version = "0.30.0", default-features = false, features = ["connect", "handshake"] }
 

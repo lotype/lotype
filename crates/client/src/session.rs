@@ -1,12 +1,15 @@
 //! Background WebSocket session loop with Option C upgrade negotiation,
 //! `SyncParts` framing, and exponential backoff reconnects.
 
+use std::collections::VecDeque;
+use std::time::Duration;
+
 use futures_util::{SinkExt, StreamExt};
 use lotype_core::{
     SYNC_CAP_SCHEMA_MANIFEST, SYNC_CAPABILITIES_HEADER, SYNC_MANIFEST_TAG, SYNC_PROTOCOL_HEADER,
     SchemaManifest, SyncMessage, SyncParts, header_has_capability,
 };
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch};
 use tokio_tungstenite::connect_async;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::http::header::{AUTHORIZATION, HeaderValue};
@@ -21,11 +24,20 @@ const CLOSE_POLICY: u16 = 1008;
 pub(crate) async fn run(
     config: ClientConfig,
     mut commands: mpsc::UnboundedReceiver<ClientCommand>,
+    mut disconnect: watch::Receiver<bool>,
     events: mpsc::UnboundedSender<ClientEvent>,
 ) {
+    #[cfg(feature = "tls")]
+    let _ = rustls::crypto::ring::default_provider().install_default();
+
     let mut attempt: u32 = 0;
+    let mut pending = VecDeque::new();
 
     loop {
+        if *disconnect.borrow() {
+            let _ = events.send(ClientEvent::Status(SyncStatus::Disconnected));
+            return;
+        }
         if events
             .send(ClientEvent::Status(SyncStatus::Connecting))
             .is_err()
@@ -42,19 +54,52 @@ pub(crate) async fn run(
             }
         };
 
-        let (mut socket, response) = match connect_async(request).await {
-            Ok(connected) => connected,
-            Err(WsError::Http(resp)) if resp.status() == StatusCode::UNAUTHORIZED => {
+        let connected = tokio::select! {
+            _ = wait_disconnect(&mut disconnect) => {
+                let _ = events.send(ClientEvent::Status(SyncStatus::Disconnected));
+                return;
+            }
+            res = tokio::time::timeout(config.connect_timeout, connect_async(request)) => res,
+        };
+
+        let (mut socket, response) = match connected {
+            Ok(Ok(connected)) => connected,
+            Ok(Err(WsError::Http(resp))) if resp.status() == StatusCode::UNAUTHORIZED => {
                 let _ = events.send(ClientEvent::Status(SyncStatus::Unauthorized));
                 return;
             }
-            Err(WsError::Http(resp)) if resp.status() == StatusCode::UPGRADE_REQUIRED => {
+            Ok(Err(WsError::Http(resp))) if resp.status() == StatusCode::UPGRADE_REQUIRED => {
                 let _ = events.send(ClientEvent::Status(SyncStatus::UpgradeRequired));
                 return;
             }
-            Err(err) => {
+            Ok(Err(err)) => {
                 let _ = events.send(ClientEvent::Error(err.to_string()));
-                if !wait_backoff(&config, &mut attempt, &mut commands, &events).await {
+                if !wait_backoff(
+                    &config,
+                    &mut attempt,
+                    &mut commands,
+                    &mut disconnect,
+                    &mut pending,
+                    &events,
+                )
+                .await
+                {
+                    return;
+                }
+                continue;
+            }
+            Err(_) => {
+                let _ = events.send(ClientEvent::Error("connect timed out".into()));
+                if !wait_backoff(
+                    &config,
+                    &mut attempt,
+                    &mut commands,
+                    &mut disconnect,
+                    &mut pending,
+                    &events,
+                )
+                .await
+                {
                     return;
                 }
                 continue;
@@ -72,12 +117,38 @@ pub(crate) async fn run(
         if schema_manifest
             && let Some(manifest) = &config.manifest
             && let Ok(frame) = manifest.encode_frame()
-            && socket.send(Message::Binary(frame.into())).await.is_err()
         {
-            if !wait_backoff(&config, &mut attempt, &mut commands, &events).await {
-                return;
+            match send_frame(
+                &mut socket,
+                Message::Binary(frame.into()),
+                config.send_timeout,
+                &mut disconnect,
+            )
+            .await
+            {
+                SendOutcome::Sent => {}
+                SendOutcome::Disconnected => {
+                    let _ = tokio::time::timeout(config.send_timeout, socket.close(None)).await;
+                    let _ = events.send(ClientEvent::Status(SyncStatus::Disconnected));
+                    return;
+                }
+                SendOutcome::Failed => {
+                    let _ = events.send(ClientEvent::Error("failed to send manifest frame".into()));
+                    if !wait_backoff(
+                        &config,
+                        &mut attempt,
+                        &mut commands,
+                        &mut disconnect,
+                        &mut pending,
+                        &events,
+                    )
+                    .await
+                    {
+                        return;
+                    }
+                    continue;
+                }
             }
-            continue;
         }
 
         match drive_socket(
@@ -85,12 +156,14 @@ pub(crate) async fn run(
             &config,
             schema_manifest,
             &mut commands,
+            &mut disconnect,
+            &mut pending,
             &events,
         )
         .await
         {
             SessionExit::Disconnected => {
-                let _ = socket.close(None).await;
+                let _ = tokio::time::timeout(config.send_timeout, socket.close(None)).await;
                 let _ = events.send(ClientEvent::Status(SyncStatus::Disconnected));
                 return;
             }
@@ -99,7 +172,16 @@ pub(crate) async fn run(
                 return;
             }
             SessionExit::Retry => {
-                if !wait_backoff(&config, &mut attempt, &mut commands, &events).await {
+                if !wait_backoff(
+                    &config,
+                    &mut attempt,
+                    &mut commands,
+                    &mut disconnect,
+                    &mut pending,
+                    &events,
+                )
+                .await
+                {
                     return;
                 }
             }
@@ -111,6 +193,25 @@ enum SessionExit {
     Disconnected,
     PolicyClosed,
     Retry,
+}
+
+enum BinaryOutcome {
+    Continue,
+    ProtocolError,
+    ChannelClosed,
+}
+
+enum SendOutcome {
+    Sent,
+    Failed,
+    Disconnected,
+}
+
+async fn wait_disconnect(disconnect: &mut watch::Receiver<bool>) {
+    if *disconnect.borrow() {
+        return;
+    }
+    let _ = disconnect.changed().await;
 }
 
 fn build_request(
@@ -160,6 +261,8 @@ async fn drive_socket<S>(
     config: &ClientConfig,
     schema_manifest: bool,
     commands: &mut mpsc::UnboundedReceiver<ClientCommand>,
+    disconnect: &mut watch::Receiver<bool>,
+    pending: &mut VecDeque<ClientCommand>,
     events: &mpsc::UnboundedSender<ClientEvent>,
 ) -> SessionExit
 where
@@ -167,21 +270,54 @@ where
         + futures_util::Sink<Message, Error = WsError>
         + Unpin,
 {
+    while let Some(cmd) = pending.pop_front() {
+        match send_command(
+            socket,
+            &cmd,
+            config.part_size_bytes,
+            config.send_timeout,
+            disconnect,
+        )
+        .await
+        {
+            SendOutcome::Sent => {}
+            SendOutcome::Disconnected => return SessionExit::Disconnected,
+            SendOutcome::Failed => {
+                pending.push_front(cmd);
+                return SessionExit::Retry;
+            }
+        }
+    }
+
     let mut parts = SyncParts::default();
     loop {
         tokio::select! {
+            _ = wait_disconnect(disconnect) => return SessionExit::Disconnected,
             cmd = commands.recv() => match cmd {
                 Some(ClientCommand::Disconnect) | None => return SessionExit::Disconnected,
-                Some(cmd) => {
-                    if !send_command(socket, cmd, config.part_size_bytes).await {
+                Some(cmd) => match send_command(
+                    socket,
+                    &cmd,
+                    config.part_size_bytes,
+                    config.send_timeout,
+                    disconnect,
+                )
+                .await
+                {
+                    SendOutcome::Sent => {}
+                    SendOutcome::Disconnected => return SessionExit::Disconnected,
+                    SendOutcome::Failed => {
+                        pending.push_front(cmd);
                         return SessionExit::Retry;
                     }
-                }
+                },
             },
             incoming = socket.next() => match incoming {
                 Some(Ok(Message::Binary(bytes))) => {
-                    if !handle_binary(&bytes, schema_manifest, config.max_update_bytes, &mut parts, events) {
-                        return SessionExit::Disconnected;
+                    match handle_binary(&bytes, schema_manifest, config.max_update_bytes, &mut parts, events) {
+                        BinaryOutcome::Continue => {}
+                        BinaryOutcome::ProtocolError => return SessionExit::Retry,
+                        BinaryOutcome::ChannelClosed => return SessionExit::Disconnected,
                     }
                 }
                 Some(Ok(Message::Ping(_) | Message::Pong(_))) => {}
@@ -203,22 +339,55 @@ where
     }
 }
 
-async fn send_command<S>(socket: &mut S, cmd: ClientCommand, part_size: usize) -> bool
+async fn send_frame<S>(
+    socket: &mut S,
+    message: Message,
+    timeout: Duration,
+    disconnect: &mut watch::Receiver<bool>,
+) -> SendOutcome
+where
+    S: futures_util::Sink<Message, Error = WsError> + Unpin,
+{
+    tokio::select! {
+        _ = wait_disconnect(disconnect) => SendOutcome::Disconnected,
+        res = tokio::time::timeout(timeout, socket.send(message)) => match res {
+            Ok(Ok(())) => SendOutcome::Sent,
+            _ => SendOutcome::Failed,
+        }
+    }
+}
+
+async fn send_command<S>(
+    socket: &mut S,
+    cmd: &ClientCommand,
+    part_size: usize,
+    timeout: Duration,
+    disconnect: &mut watch::Receiver<bool>,
+) -> SendOutcome
 where
     S: futures_util::Sink<Message, Error = WsError> + Unpin,
 {
     let encoded = match cmd {
-        ClientCommand::Version(version) => SyncMessage::Version(version).encode(),
-        ClientCommand::Update(update) => SyncMessage::Update(update).encode(),
-        ClientCommand::Presence(presence) => SyncMessage::Presence(presence).encode(),
-        ClientCommand::Disconnect => return false,
+        ClientCommand::Version(version) => SyncMessage::Version(version.clone()).encode(),
+        ClientCommand::Update(update) => SyncMessage::Update(update.clone()).encode(),
+        ClientCommand::Presence(presence) => SyncMessage::Presence(presence.clone()).encode(),
+        ClientCommand::Disconnect => return SendOutcome::Disconnected,
     };
     for part in SyncMessage::parts(&encoded, part_size) {
-        if socket.send(Message::Binary(part.into())).await.is_err() {
-            return false;
+        let outcome = send_frame(socket, Message::Binary(part.into()), timeout, disconnect).await;
+        if !matches!(outcome, SendOutcome::Sent) {
+            return outcome;
         }
     }
-    true
+    SendOutcome::Sent
+}
+
+fn emit_error(events: &mpsc::UnboundedSender<ClientEvent>, msg: String) -> BinaryOutcome {
+    if events.send(ClientEvent::Error(msg)).is_ok() {
+        BinaryOutcome::ProtocolError
+    } else {
+        BinaryOutcome::ChannelClosed
+    }
 }
 
 fn handle_binary(
@@ -227,58 +396,63 @@ fn handle_binary(
     max_update_bytes: usize,
     parts: &mut SyncParts,
     events: &mpsc::UnboundedSender<ClientEvent>,
-) -> bool {
+) -> BinaryOutcome {
     if bytes.first() == Some(&SYNC_MANIFEST_TAG) {
         if !schema_manifest {
-            return events
-                .send(ClientEvent::Error(
-                    "received schema manifest without capability negotiation".into(),
-                ))
-                .is_ok();
+            return emit_error(
+                events,
+                "received schema manifest without capability negotiation".into(),
+            );
         }
         return match SchemaManifest::decode_frame(bytes) {
-            Ok(Some(manifest)) => events.send(ClientEvent::RemoteManifest(manifest)).is_ok(),
-            Ok(None) => true,
-            Err(err) => events
-                .send(ClientEvent::Error(format!("invalid manifest frame: {err}")))
-                .is_ok(),
+            Ok(Some(manifest)) => {
+                if events.send(ClientEvent::RemoteManifest(manifest)).is_ok() {
+                    BinaryOutcome::Continue
+                } else {
+                    BinaryOutcome::ChannelClosed
+                }
+            }
+            Ok(None) => BinaryOutcome::Continue,
+            Err(err) => emit_error(events, format!("invalid manifest frame: {err}")),
         };
     }
 
     let message = match SyncMessage::decode(bytes) {
         Ok(msg) => msg,
-        Err(err) => {
-            return events
-                .send(ClientEvent::Error(format!("invalid sync frame: {err}")))
-                .is_ok();
-        }
+        Err(err) => return emit_error(events, format!("invalid sync frame: {err}")),
     };
 
     let joined = match parts.join(message, max_update_bytes) {
         Ok(Some(whole)) => whole,
-        Ok(None) => return true,
-        Err(err) => {
-            return events
-                .send(ClientEvent::Error(format!("update receive error: {err}")))
-                .is_ok();
-        }
+        Ok(None) => return BinaryOutcome::Continue,
+        Err(err) => return emit_error(events, format!("update receive error: {err}")),
     };
 
     let event = match joined {
         SyncMessage::Version(version) => ClientEvent::ServerVersion(version),
         SyncMessage::Update(update) => ClientEvent::RemoteUpdate(update),
         SyncMessage::Presence(presence) => ClientEvent::RemotePresence(presence),
-        SyncMessage::Part(_) => return true,
+        SyncMessage::Part(_) => return BinaryOutcome::Continue,
     };
-    events.send(event).is_ok()
+    if events.send(event).is_ok() {
+        BinaryOutcome::Continue
+    } else {
+        BinaryOutcome::ChannelClosed
+    }
 }
 
 async fn wait_backoff(
     config: &ClientConfig,
     attempt: &mut u32,
     commands: &mut mpsc::UnboundedReceiver<ClientCommand>,
+    disconnect: &mut watch::Receiver<bool>,
+    pending: &mut VecDeque<ClientCommand>,
     events: &mpsc::UnboundedSender<ClientEvent>,
 ) -> bool {
+    if *disconnect.borrow() {
+        let _ = events.send(ClientEvent::Status(SyncStatus::Disconnected));
+        return false;
+    }
     *attempt = attempt.saturating_add(1);
     let shift = (*attempt - 1).min(16);
     let delay = config
@@ -299,12 +473,59 @@ async fn wait_backoff(
     loop {
         tokio::select! {
             _ = &mut sleep => return true,
-            cmd = commands.recv() => {
-                if matches!(cmd, Some(ClientCommand::Disconnect) | None) {
+            _ = wait_disconnect(disconnect) => {
+                let _ = events.send(ClientEvent::Status(SyncStatus::Disconnected));
+                return false;
+            }
+            cmd = commands.recv() => match cmd {
+                Some(ClientCommand::Disconnect) | None => {
                     let _ = events.send(ClientEvent::Status(SyncStatus::Disconnected));
                     return false;
                 }
+                Some(cmd) => pending.push_back(cmd),
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn handle_binary_returns_protocol_error_on_oversized_parts_and_bad_frames() {
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let mut parts = SyncParts::default();
+
+        // First part fits under limit of 16 bytes; second overflows.
+        let p1 = SyncMessage::Part(vec![1; 10]).encode();
+        let p2 = SyncMessage::Part(vec![2; 10]).encode();
+        let tail = SyncMessage::Update(vec![3; 5]).encode();
+        assert!(matches!(
+            handle_binary(&p1, false, 16, &mut parts, &tx),
+            BinaryOutcome::Continue
+        ));
+        assert!(matches!(
+            handle_binary(&p2, false, 16, &mut parts, &tx),
+            BinaryOutcome::ProtocolError
+        ));
+        assert!(matches!(rx.try_recv(), Ok(ClientEvent::Error(_))));
+        // A fresh session starts with empty SyncParts, so trailing Update never merges with p1.
+        let mut fresh = SyncParts::default();
+        assert!(matches!(
+            handle_binary(&tail, false, 16, &mut fresh, &tx),
+            BinaryOutcome::Continue
+        ));
+        assert_eq!(rx.try_recv(), Ok(ClientEvent::RemoteUpdate(vec![3; 5])));
+
+        // Unnegotiated manifest tag and malformed sync frame also trigger ProtocolError.
+        assert!(matches!(
+            handle_binary(&[SYNC_MANIFEST_TAG, 1, 2], false, 16, &mut fresh, &tx),
+            BinaryOutcome::ProtocolError
+        ));
+        assert!(matches!(
+            handle_binary(&[99, 1, 2], false, 16, &mut fresh, &tx),
+            BinaryOutcome::ProtocolError
+        ));
     }
 }

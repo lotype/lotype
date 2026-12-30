@@ -4947,6 +4947,7 @@ dependencies = [
  "lotype-core",
  "lotype-server",
  "lotype-storage",
+ "rustls",
  "tokio",
  "tokio-tungstenite 0.30.0",
 ]
