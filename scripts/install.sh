@@ -185,6 +185,8 @@ if [ "$OS" = "Darwin" ] && [ "$CREATE_APP_BUNDLE" -eq 1 ]; then
   <key>CFBundleShortVersionString</key>
   <string>0.1.0</string>
 ${ICON_PLIST}
+  <key>LSMinimumSystemVersion</key>
+  <string>13.0</string>
   <key>NSHighResolutionCapable</key>
   <true/>
 </dict>
