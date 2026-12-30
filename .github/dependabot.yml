@@ -1,0 +1,23 @@
+version: 2
+
+updates:
+  - package-ecosystem: "cargo"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    open-pull-requests-limit: 5
+    commit-message:
+      prefix: "chore(deps)"
+    ignore:
+      # Transitive via docx-rs 0.4.22 (pins zip ^8.6.0). Dependabot cannot resolve
+      # the pinned version here, and these advisories are already documented in
+      # deny.toml because lotype-export only writes .docx files.
+      - dependency-name: "zip"
+
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    open-pull-requests-limit: 5
+    commit-message:
+      prefix: "chore(ci)"
