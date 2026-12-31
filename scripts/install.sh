@@ -94,9 +94,9 @@ else
     BASE_URL="https://github.com/${REPO}/releases/latest/download"
     echo "Downloading ${BASE_URL}/${ARCHIVE}..."
     if ! curl -fsSL "${BASE_URL}/${ARCHIVE}" -o "${TMP_DIR}/${ARCHIVE}" 2>/dev/null; then
-      # GitHub's /releases/latest skips pre-releases; fall back to the newest tagged release.
-      RESOLVED_TAG="$(curl -fsSL "https://api.github.com/repos/${REPO}/releases?per_page=1" \
-        | sed -n 's/.*"tag_name":[[:space:]]*"\([^"]*\)".*/\1/p' \
+      # GitHub's /releases/latest skips pre-releases; fall back to the Atom feed to avoid REST API rate limits.
+      RESOLVED_TAG="$(curl -fsSL "https://github.com/${REPO}/releases.atom" \
+        | sed -n 's|.*/releases/tag/\([^"<>]*\)".*|\1|p' \
         | head -n 1)"
       case "$RESOLVED_TAG" in
         ''|*[!A-Za-z0-9._+-]*)
@@ -144,6 +144,12 @@ else
   tar -xzf "${TMP_DIR}/${ARCHIVE}" -C "$TMP_DIR"
   cp "${TMP_DIR}/lotype" "$BIN_PATH"
   chmod +x "$BIN_PATH"
+fi
+
+if [ "$OS" = "Darwin" ] && command -v codesign >/dev/null 2>&1; then
+  if ! codesign --verify --strict "$BIN_PATH" >/dev/null 2>&1; then
+    codesign --force --sign - --identifier dev.lotype.desktop "$BIN_PATH"
+  fi
 fi
 
 echo "Installed lotype binary to ${BIN_PATH}"
@@ -195,6 +201,9 @@ EOF
   ESCAPED_BIN_PATH="$(printf '%s' "$BIN_PATH" | sed "s/'/'\\\\''/g")"
   printf '#!/bin/sh\nexec '\''%s'\'' "$@"\n' "$ESCAPED_BIN_PATH" > "${APP_DIR}/Contents/MacOS/lotype-launcher"
   chmod +x "${APP_DIR}/Contents/MacOS/lotype-launcher"
+  if command -v codesign >/dev/null 2>&1; then
+    codesign --force --sign - --identifier dev.lotype.desktop "$APP_DIR"
+  fi
   touch "$APP_DIR"
   echo "Created optional macOS app wrapper at ${APP_DIR}"
 fi
