@@ -10,7 +10,7 @@ fn copied_text_pastes_back_with_its_blocks_and_marks(cx: &mut TestAppContext) {
     );
     ed.keys("cmd-c");
     let copied = ed.cx.read_from_clipboard().unwrap();
-    assert_eq!(copied.text().as_deref(), Some("itle\na bo"));
+    assert_eq!(copied.text().as_deref(), Some("# itle\n\na **bo**"));
     ed.keys("cmd-down cmd-v");
     // Markdown does not say that the heading was copied from its middle,
     // so it is pasted as a heading.
@@ -51,6 +51,34 @@ fn text_from_elsewhere_pastes_as_it_is(cx: &mut TestAppContext) {
     ed.cx.write_to_clipboard(zed);
     ed.keys("cmd-v");
     ed.assert(blocks![p!["x **y** z<a>"]]);
+}
+
+#[gpui::test]
+fn markdown_round_trips_without_metadata_and_shift_paste_stays_plain(cx: &mut TestAppContext) {
+    let h2 = |text: &str| {
+        lotype_core::test_support::block("heading", vec![text.into()]).attr("level", 2)
+    };
+    let mut ed = EditorTestContext::new(cx, blocks![p!["<a>"]]);
+    ed.cx
+        .write_to_clipboard(ClipboardItem::new_string("## Heading".into()));
+    ed.keys("cmd-v");
+    ed.assert(vec![h2("Heading<a>")]);
+
+    // Copy back out and re-paste without Loro metadata (simulating external app round-trip).
+    ed.keys("cmd-a cmd-c");
+    let raw_md = ed.cx.read_from_clipboard().unwrap().text().unwrap();
+    assert_eq!(raw_md, "## Heading");
+    ed.cx.write_to_clipboard(ClipboardItem::new_string(raw_md));
+    ed.keys("backspace cmd-v");
+    ed.assert(vec![h2("Heading<a>")]);
+
+    // Shift-paste inserts raw Markdown literally without rendering blocks.
+    let mut plain = EditorTestContext::new(cx, blocks![p!["<a>"]]);
+    plain
+        .cx
+        .write_to_clipboard(ClipboardItem::new_string("## Raw".into()));
+    plain.keys("cmd-shift-v");
+    plain.assert(blocks![p!["## Raw<a>"]]);
 }
 
 #[gpui::test]
