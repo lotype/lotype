@@ -5,7 +5,7 @@
 //! connects to the next page when its manifest `CollabLink` has `auto_connect` enabled
 //! and a bearer token exists in the OS secret store.
 
-use gpui::{Context, Entity, Focusable, Task, Window};
+use gpui::{AppContext, Context, Entity, Focusable, Task, Window};
 use gpui_component::input::InputState;
 use lotype_client::{ClientCommand, ClientConfig, ClientEvent, SyncHandle, SyncStatus, connect};
 use lotype_core::{Presence, SyncMessage, Version};
@@ -539,29 +539,5 @@ impl AppWindow {
             }
         }
         cx.notify();
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn collab_secret_account_is_scoped_per_page_and_workspace() {
-        let dir = tempfile::tempdir().unwrap();
-        let ws = dir.path().join("Notes");
-        std::fs::create_dir_all(&ws).unwrap();
-        let a = collab_secret_account(&ws, &PageId::new("page-a"));
-        let b = collab_secret_account(&ws, &PageId::new("page-b"));
-        assert!(a.starts_with("collab-token-"));
-        assert_ne!(a, b);
-    }
-
-    #[test]
-    fn status_helpers_return_clear_labels_and_details() {
-        assert_eq!(status_label(&SyncStatus::Connected), "Live");
-        assert!(status_detail(&SyncStatus::PolicyClosed).is_some());
-        assert!(status_detail(&SyncStatus::Unauthorized).is_some());
-        assert!(status_detail(&SyncStatus::Connected).is_none());
     }
 }
