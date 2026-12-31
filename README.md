@@ -69,10 +69,10 @@ Use the umbrella crate [`lotype`](https://crates.io/crates/lotype) to depend on 
 ```toml
 [dependencies]
 # Headless core only (Rust 1.90+)
-lotype = "0.1.0-alpha.2"
+lotype = "0.1.0-alpha.3"
 
 # Or opt into sync, storage, AI, and GPUI editor views (ui requires macOS, Rust 1.98+)
-# lotype = { version = "0.1.0-alpha.2", features = ["ui", "client-tls", "code", "diagram", "math", "sqlite", "autosave"] }
+# lotype = { version = "0.1.0-alpha.3", features = ["ui", "client-tls", "code", "diagram", "math", "sqlite", "autosave"] }
 ```
 
 ```rust
