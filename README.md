@@ -52,7 +52,14 @@ curl -fsSL https://raw.githubusercontent.com/lotype/lotype/main/scripts/install.
 
 The installer pulls the latest release (falling back to the newest pre-release), verifies the `.sha256` checksum, places the binary at `~/.local/bin/lotype`, and creates a `Lotype.app` launcher in `/Applications` (or `~/Applications`).
 
-- Prefer manual download? Grab the archive and checksum from [GitHub Releases](https://github.com/lotype/lotype/releases). Alpha builds are ad-hoc signed only, so browser downloads may trigger Gatekeeper—allow Lotype in *System Settings → Privacy & Security* or run `xattr -d com.apple.quarantine /path/to/lotype`.
+- Prefer manual download? Grab the archive and matching `.sha256` checksum from [GitHub Releases](https://github.com/lotype/lotype/releases):
+
+  | Mac | Archive |
+  | :--- | :--- |
+  | **Apple Silicon (M-series)** (`uname -m` → `arm64`) | `lotype-aarch64-apple-darwin.tar.gz` |
+  | **Intel** (`uname -m` → `x86_64`) | `lotype-x86_64-apple-darwin.tar.gz` |
+
+  Alpha builds are ad-hoc signed only, so browser downloads may trigger Gatekeeper—allow Lotype in *System Settings → Privacy & Security* or run `xattr -d com.apple.quarantine /path/to/lotype`.
 - Custom install path or CLI-only? Run `sh scripts/install.sh --help` (`--prefix`, `--no-app-bundle`).
 
 ## Using the SDK
