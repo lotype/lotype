@@ -24,7 +24,7 @@ Status: **alpha**. License: **MIT OR Apache-2.0**.
 
 | | |
 | :--- | :--- |
-| **Product** | An SDK published on crates.io (9 crates at `v0.1.0-alpha.1`). `lotype-workspace`, `lotype-export`, and the reference desktop app (`lotype-app`) stay `publish = false`. |
+| **Product** | An SDK published on crates.io (9 crates at `v0.1.0-alpha.1`; 10 crates from `v0.1.0-alpha.2` with `lotype-client` promoted to the public SDK). `lotype-workspace`, `lotype-export`, and the reference desktop app (`lotype-app`) stay `publish = false`. |
 | **First-release consumers** | Rust/GPUI applications on macOS |
 | **First-release platform** | macOS 13.0+ (Ventura or later): Apple Silicon (`aarch64-apple-darwin`) and Intel (`x86_64-apple-darwin`), packaged as per-architecture release archives (`scripts/install.sh` is also Linux-ready). |
 | **First-release features** | Realtime collaboration, cross-block text selection, nested blocks, tables (no merged cells), AI (inline writing, selection suggestions, and whole-document chat) |
@@ -74,7 +74,7 @@ Workspace members today:
 
 | Crate | Role | Main dependencies |
 | :--- | :--- | :--- |
-| `lotype` | Umbrella crate with feature-gated re-exports of the workspace crates | `core`, optional `ai`, `code`, `diagram`, `math`, `server`, `storage`, `ui` |
+| `lotype` | Umbrella crate with feature-gated re-exports of the workspace crates | `core`, optional `ai`, `client` (`client-tls`), `code`, `diagram`, `math`, `server`, `storage`, `ui` |
 | `lotype-core` | Block tree, schema, commands, selection, local undo, sync updates, awareness, Markdown | `loro`, `pulldown-cmark` |
 | `lotype-ui` | GPUI editor and built-in block views | `core`, `ai`, `storage`, `gpui-pre`, `gpui-component` |
 | `lotype-server` | WebSocket sync as an embeddable Axum router; self-hosted by the consumer | `core`, `storage`, `axum`, `tokio` |
@@ -83,10 +83,10 @@ Workspace members today:
 | `lotype-code` | Code blocks with language/title metadata, Tree-sitter highlighting, JS/TS Twoslash directives (`^?`, `^|`, `@errors`, `@noErrors`, `@filename`, `---cut---`), built-in & stdio LSP semantic analysis, and folded GPUI preview (`gpui` feature) | `core`, `serde_json`, optional `ui`, `gpui-pre`, `gpui-component`, `tree-sitter` |
 | `lotype-diagram` | Mermaid diagram blocks (` ```mermaid `) rendered natively via `bezel-mermaid` with GPUI `ParsedSvg` Retina rasterization, theme-reactive colors, zoom controls, live-edit card with stale preview, and 2-way fenced Copy/Paste (`gpui` feature) | `core`, `bezel-mermaid`, optional `ui`, `gpui-pre`, `gpui-component` |
 | `lotype-math` | Block (`$$...$$` / ` ```math `) and inline (`$...$`) LaTeX equations with KaTeX typesetting (`katex-rs` + `katex-native`), custom macros, SVG export, and native GPUI vector views with baseline alignment & live preview (`gpui` feature) | `core`, `katex-native`, optional `ui`, `gpui-pre`, `gpui-component` |
-| `lotype-workspace` | *(internal, `publish = false`)* Headless workspace bundle manager, Loro manifest, `page_link` wikilinks, SQLite WAL FTS5 & backlinks index, one-way `.md` mirror/import | `core`, `storage`, `rusqlite`, `tokio` |
+| `lotype-workspace` | *(internal, `publish = false`)* Headless workspace bundle manager, Loro manifest (including per-page `CollabLink` metadata), `page_link` wikilinks, SQLite WAL FTS5 & backlinks index, one-way `.md` mirror/import | `core`, `storage`, `rusqlite`, `tokio` |
 | `lotype-export` | *(internal, `publish = false`)* Lossless IR exporter built directly from `lotype-core::Document` with DOCX (`docx-rs`) and embedded Typst PDF (`pdf` feature) | `core`, `diagram`, `math`, `docx-rs`, `image`, optional `typst` |
-| `lotype-client` | *(internal, `publish = false`)* Realtime WebSocket sync client connecting `lotype-core` documents to `lotype-server` with Option C upgrade handshake (`x-lotype-protocol`, `schema-manifest`), connect/send timeouts, FIFO backoff queue, framing-error reconnect, and optional `tls` (`rustls` + `ring`) | `core`, `tokio`, `tokio-tungstenite`, optional `rustls` |
-| `lotype-app` | *(internal, `publish = false`, `lotype` binary)* Native GPUI desktop notes app wiring Tokio, OS secret store abstraction (`keyring-core` v4 stores), OpenAI-compatible AI, and the workspace shell | `ui`, `code`, `diagram`, `math`, `ai`, `storage`, `workspace`, `export`, `gpui-pre`, `gpui-component`, `reqwest`, `keyring-core`, `apple-native-keyring-store` / `zbus-secret-service-keyring-store` |
+| `lotype-client` | Public realtime WebSocket sync client SDK connecting `lotype-core` documents to `lotype-server` with Option C upgrade handshake (`x-lotype-protocol`, `schema-manifest`), cloneable `ClientSender`, connect/send timeouts, FIFO backoff queue, framing-error reconnect, and optional `tls` (`rustls` + `ring`) | `core`, `tokio`, `tokio-tungstenite`, optional `rustls` |
+| `lotype-app` | *(internal, `publish = false`, `lotype` binary)* Native GPUI desktop notes app wiring Tokio, `lotype-client` (`tls`), OS secret store abstraction (`keyring-core` v4 stores), OpenAI-compatible AI, and the workspace shell including the `Collab` inspector tab | `ui`, `client`, `code`, `diagram`, `math`, `ai`, `storage`, `workspace`, `export`, `gpui-pre`, `gpui-component`, `reqwest`, `keyring-core`, `apple-native-keyring-store` / `zbus-secret-service-keyring-store` |
 
 All dependencies point towards `core`. `core` never depends on GPUI, Tokio or any OS API.
 
@@ -99,18 +99,20 @@ flowchart TD
     DIAG["lotype-diagram<br/>bezel-mermaid • optional GPUI"]
     MATH["lotype-math<br/>KaTeX • optional GPUI"]
     UI["lotype-ui<br/>GPUI • gpui-component"]
+    CLIENT["lotype-client<br/>Tokio WebSocket SDK"]
     SERVER["lotype-server<br/>Axum WebSocket"]
     STORAGE["lotype-storage<br/>DocStore • optional SQLite"]
     AI["lotype-ai<br/>LlmProvider • private draft • replay"]
     CORE["lotype-core<br/>Loro • WYSIWYM • collaboration"]
 
-    APP --> UI & CODE & DIAG & MATH & WS & EXP & AI & STORAGE & CORE
+    APP --> UI & CLIENT & CODE & DIAG & MATH & WS & EXP & AI & STORAGE & CORE
     EXP --> CORE & DIAG & MATH
     WS --> CORE & STORAGE
     CODE --> CORE & UI
     DIAG --> CORE & UI
     MATH --> CORE & UI
     UI --> CORE & AI & STORAGE
+    CLIENT --> CORE
     SERVER --> CORE & STORAGE
     STORAGE --> CORE
     AI --> CORE & STORAGE
@@ -290,7 +292,7 @@ The relay caps each incoming update payload at 64 MiB, including every buffered 
 
 Access is what the `Authorizer` said when the client connected; to take it back, the application closes the connection.
 
-`core` stays transport-agnostic: it only exports and imports bytes, and `SyncMessage` is bytes too. Applications on Tokio can use `lotype-client` (`ClientConfig`, `SyncHandle`), which speaks the Option C upgrade handshake, exposes `connect_timeout` (10s) and `send_timeout` (30s) with immediate cancellation via a `watch` disconnect signal, buffers non-disconnect commands in FIFO order during reconnect backoff (callers should still resend `ClientCommand::Version` on each `Connected`), reconnects with a fresh `SyncParts` on framing/decode errors, stops retrying on `401`/`426`/`1008`, and installs the `rustls` `ring` provider under the optional `tls` feature. Custom or non-Tokio/WASM clients can speak the protocol directly over any WebSocket transport.
+`core` stays transport-agnostic: it only exports and imports bytes, and `SyncMessage` is bytes too. Applications on Tokio can use `lotype-client` (`ClientConfig`, `SyncHandle`, cloneable `ClientSender`), which speaks the Option C upgrade handshake, exposes `connect_timeout` (10s) and `send_timeout` (30s) with immediate cancellation via a `watch` disconnect signal, buffers non-disconnect commands in FIFO order during reconnect backoff (callers should still resend `ClientCommand::Version` on each `Connected`), reconnects with a fresh `SyncParts` on framing/decode errors, stops retrying on `401`/`426`/`1008`, and installs the `rustls` `ring` provider under the optional `tls` feature. In `lotype-app`, only the currently focused page holds an open WebSocket connection; non-secret link metadata (`CollabLink`) lives in the Loro workspace manifest while bearer tokens live in the OS secret store keyed per canonical workspace root and `page_id` (removed on unlink or permanent Trash deletion). Custom or non-Tokio/WASM clients can speak the protocol directly over any WebSocket transport.
 
 ---
 
@@ -392,7 +394,7 @@ The convergence tests use internal helpers and strategies. The SDK does not expo
 
 ### 8.2 CI
 
-CI runs on Linux. `core`, `storage`, `server`, `ai`, `workspace`, and `export` do not depend on GPUI. UI and desktop app tests run locally on macOS.
+CI runs headless checks on Linux (`core`, `storage`, `server`, `client`, `ai`, `workspace`, and `export` do not depend on GPUI) and runs a `macos` job (`cargo check -p lotype-ui -p lotype-app --all-targets`) to catch GPUI compilation errors on macOS 13.0+. UI and desktop app tests run locally on macOS.
 
 ```text
 cargo fmt --all --check
@@ -400,9 +402,10 @@ cargo clippy --workspace --exclude lotype-ui --exclude lotype-app --all-targets 
 cargo test   --workspace --exclude lotype-ui --exclude lotype-app
 RUSTDOCFLAGS="-D warnings" cargo doc --workspace --exclude lotype-ui --exclude lotype-app --no-deps
 find crates -name '*.rs' -exec wc -l {} + | awk '$2 != "total" && $1 > 600 { print; bad = 1 } END { exit bad }'
+cargo check -p lotype-ui -p lotype-app --all-targets   # macos job
 ```
 
-Local builds and CI use the same toolchain, pinned in `rust-toolchain.toml` (Rust 1.100.0, with rustfmt and clippy); CI installs it with `rustup toolchain install`. Run `cargo clippy` and `cargo test` for the whole workspace locally before pushing. Separate CI jobs check commit messages with `committed`, check non-UI/non-Typst crates on Rust 1.90 (`--exclude lotype-ui --exclude lotype-app --exclude lotype-export`), run `cargo deny check` against `deny.toml` for advisories, licenses, and dependency sources, and run `cargo semver-checks check-release` for headless published crates (`lotype-core`, `lotype-storage`, `lotype-ai`, `lotype-server`). Tag pushes matching `v*` run `.github/workflows/release.yml`, packaging macOS `aarch64-apple-darwin` and `x86_64-apple-darwin` archives with `Lotype.icns` and `.sha256` checksums matching `scripts/install.sh`. The 9 SDK crates are published on crates.io at `v0.1.0-alpha.1` (verified via `cargo publish --dry-run`).
+Local builds and CI use the same toolchain, pinned in `rust-toolchain.toml` (Rust 1.100.0, with rustfmt and clippy); CI installs it with `rustup toolchain install`. Run `cargo clippy` and `cargo test` for the whole workspace locally before pushing. Separate CI jobs check commit messages with `committed`, check non-UI/non-Typst crates on Rust 1.90 (`--exclude lotype-ui --exclude lotype-app --exclude lotype-export`), run `cargo deny check` against `deny.toml` for advisories, licenses, and dependency sources, run `cargo semver-checks check-release` for headless published crates (`lotype-core`, `lotype-storage`, `lotype-ai`, `lotype-server`), and verify `lotype-ui`/`lotype-app` compilation on `macos-latest`. Tag pushes matching `v*` run `.github/workflows/release.yml`, packaging macOS `aarch64-apple-darwin` and `x86_64-apple-darwin` archives with `Lotype.icns` and `.sha256` checksums matching `scripts/install.sh`. The 9 SDK crates are published on crates.io at `v0.1.0-alpha.1` (verified via `cargo publish --dry-run`); `lotype-client` is promoted for `v0.1.0-alpha.2` (10 crates).
 
 ---
 
@@ -414,7 +417,7 @@ Selected paths in the current workspace:
 lotype/
 ├── Cargo.toml
 ├── ARCHITECTURE.md
-├── .github/workflows/      # ci.yml (test, commits, deny, msrv, semver), release.yml (macOS archives)
+├── .github/workflows/      # ci.yml (test, commits, deny, msrv, semver, macos), release.yml (macOS archives), security.yml
 ├── assets/                 # Project branding
 ├── scripts/install.sh      # Single-binary installer with mandatory SHA-256 verification
 ├── porting/                # Local-only reading material (gitignored): JS packages + Rust sources
@@ -514,7 +517,7 @@ exclude = ["porting"]
 
 ## 10. Milestones
 
-The numbered roadmap tracks the first release. Implementation through **7a** (plus the `lotype-code`, `lotype-diagram`, and `lotype-math` renderer crates) is in `main` and published at `v0.1.0-alpha.1` (9 SDK crates on crates.io); manual release verification checks are still pending. Milestone **7b** has its headless `lotype-client` crate and Option C schema-manifest handshake in place; collaboration UI wiring in `lotype-app` remains.
+The numbered roadmap tracks the first release. Implementation through **7b** (plus the `lotype-code`, `lotype-diagram`, and `lotype-math` renderer crates) is in `main`. Crates up through `7a` are published at `v0.1.0-alpha.1` (9 SDK crates on crates.io); `lotype-client` is promoted for `v0.1.0-alpha.2` (10 crates). Manual release/relay verification checks are still pending.
 
 | # | Milestone | Status | Verified by |
 | :--- | :--- | :--- | :--- |
@@ -529,7 +532,7 @@ The numbered roadmap tracks the first release. Implementation through **7a** (pl
 | 6c | performance: what editing a large document costs, measured and held to limits; a run of blocks placed without reading its siblings; the relay's imports and exports off the runtime's threads; and what a client lacks sent in parts | Done (code & tests) | `cargo bench -p lotype-core` against the limits below; E2E for a large document |
 | 6d | rich block extensions: `lotype-code` (Tree-sitter, Twoslash, LSP), `lotype-diagram` (`bezel-mermaid` + `.mmd` fixtures), `lotype-math` (KaTeX + `.tex` fixtures) | Done (code & tests) | `cargo test`, `#[gpui::test]`, fixture tests |
 | 7a | Local desktop notes app (`lotype` single binary via `curl`, macOS 13.0+ first / Linux-ready): workspace bundle, Loro manifest, wikilinks/backlinks, SQLite FTS5, built-in properties, Trash, one-way `.md` mirror/import, DOCX/PDF export (`lotype-export`), OpenAI-compatible AI + Keychain, familiar shell shortcuts, and macOS release workflow | Done (manual checklist pending) | Automated tests + manual checklist |
-| 7b | Realtime collaboration client (`lotype-client`, Option C `x-lotype-protocol` / `schema-manifest` handshake to `lotype-server`) and collaboration UI (login, share page, peer cursors/selections) | In progress (headless client & handshake done; `lotype-app` UI pending) | `tokio::test` E2E + manual checklist |
+| 7b | Realtime collaboration client (`lotype-client`, Option C `x-lotype-protocol` / `schema-manifest` handshake to `lotype-server`) and collaboration UI (per-page `CollabLink` in manifest, Keychain token, `Collab` inspector tab, status pill, `Join Shared Page…`, peer cursors/selections) | Done (manual relay E2E pending) | `tokio::test` E2E + macOS CI check + manual checklist |
 
 **Limits (milestone 6c).** In a release build, on the 2015 MacBook Pro (Core i7-5557U) these were measured on, at 5,000 paragraphs: a typed character within 1 ms (0.03 ms), and a command within 50 ms (Enter 24 ms, a paste of 20 blocks 46 ms); and 4,000 blocks of Markdown read into the middle of 16,000 within 250 ms (82 ms, where it took about a second). `crates/core/benches/large.rs` measures them. The limits are ours, set where the editor still answers at once; nothing measures a frame of the view yet, which milestone 7's checklist does by hand.
 
@@ -540,7 +543,7 @@ The numbered roadmap tracks the first release. Implementation through **7a** (pl
 | Risk | Plan |
 | :--- | :--- |
 | `gpui-pre` is a third-party GPUI snapshot pinned at `=0.3.12`, and consumers inherit the pin | Accepted for alpha; re-evaluate before a stable release |
-| A review strikes through removed blocks with text, but not what was in them; removed blocks without text are counted, not drawn; a peer's caret in a block whose changed words are shown is off by the struck text before it | Draw a removed block's children and blocks without text, and map peers' offsets, when reviews ask for more |
+| A review strikes through removed blocks with text, but not what was in them; removed blocks without text are counted, not drawn | Draw a removed block's children and blocks without text when reviews ask for more (peer caret offsets past removed inline words are mapped via `map_peer_pos`) |
 | The view reads a provider's answer where it runs, on GPUI's executor: a stream that needs Tokio fails there | Said in `with_ai`: such a provider reads its stream on its own runtime and passes the events on through a channel, as `OpenAiProvider` in `lotype-app` does |
 | A model's edit is left out on accept when its block was changed or removed in the document meanwhile, however small the change | Accepted: what is accepted is what was reviewed. The session says how many were left out; merge the texts when that proves too strict |
 | The copy's undo history holds the edit being written, and each edit that makes a block rebuilds the editor's draft, about 50 ms at 5000 paragraphs, each time more of it comes | Open with the draft, above |
