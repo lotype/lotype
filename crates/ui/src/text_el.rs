@@ -11,8 +11,8 @@ use std::rc::Rc;
 
 use gpui::{
     AnyElement, App, AvailableSpace, Bounds, Element, ElementId, GlobalElementId, HighlightStyle,
-    Hsla, InspectorElementId, IntoElement, LayoutId, Pixels, Point, ShapedLine, SharedString, Size,
-    TextAlign, TextRun, Window, fill, point, px, size,
+    Hsla, InspectorElementId, LayoutId, Pixels, Point, ShapedLine, SharedString, Size, TextAlign,
+    TextRun, Window, fill, point, px, size,
 };
 
 const LINE_BADGE_MARGIN_LEFT: Pixels = px(4.);
@@ -164,14 +164,6 @@ fn unbounded() -> Size<AvailableSpace> {
 
 fn max_content() -> Size<AvailableSpace> {
     Size::new(AvailableSpace::MaxContent, AvailableSpace::MinContent)
-}
-
-impl IntoElement for TextElement {
-    type Element = Self;
-
-    fn into_element(self) -> Self {
-        self
-    }
 }
 
 impl Element for TextElement {
