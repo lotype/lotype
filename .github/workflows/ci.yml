@@ -97,3 +97,14 @@ jobs:
               --baseline-rev "$LATEST_TAG" \
               --release-type minor
           fi
+
+  macos:
+    runs-on: macos-latest
+    timeout-minutes: 30
+    env:
+      MACOSX_DEPLOYMENT_TARGET: "13.0"
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install
+      # Verifies GPUI UI and desktop app targets compile on macOS.
+      - run: cargo check -p lotype-ui -p lotype-app --all-targets
