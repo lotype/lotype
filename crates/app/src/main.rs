@@ -32,21 +32,21 @@ fn open_main_window(
     let bounds = Bounds::centered(None, size(px(1240.), px(820.)), cx);
     let mut options = platform::window_options("Lotype");
     options.window_bounds = Some(WindowBounds::Windowed(bounds));
-    let mut created = None;
-    cx.open_window(options, |window, cx| {
+    let open = cx.open_window(options, move |window, cx| {
         Theme::sync_system_appearance(Some(window), cx);
         let app = cx.new(|cx| AppWindow::new(runtime, initial_workspace, window, cx));
-        created = Some(app.downgrade());
-        cx.new(|cx| Root::new(app, window, cx))
-    })
-    .expect("failed to open Lotype window");
-    if let Some(weak) = created {
+        let weak = app.downgrade();
         cx.update_default_global::<OpenWindows, _>(|list, _| {
             list.0.retain(|w| w.upgrade().is_some());
             list.0.push(weak);
         });
-    }
-    cx.activate(true);
+        cx.new(|cx| Root::new(app, window, cx))
+    });
+    cx.spawn(async move |cx| {
+        open.await.expect("failed to open Lotype window");
+        cx.update(|cx| cx.activate(true));
+    })
+    .detach();
 }
 
 fn main() {

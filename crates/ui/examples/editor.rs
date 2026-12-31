@@ -342,7 +342,7 @@ fn main() {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             ..Default::default()
         };
-        cx.open_window(options, move |window, cx| {
+        let open = cx.open_window(options, move |window, cx| {
             let editor = cx.new(|cx| {
                 let imports = paths.clone();
                 let view = EditorView::new(editor, cx)
@@ -365,9 +365,12 @@ fn main() {
             });
             window.focus(&editor.focus_handle(cx), cx);
             cx.new(|_| Page(editor))
+        });
+        cx.spawn(async move |cx| {
+            open.await.expect("the window opens");
+            cx.update(|cx| cx.activate(true));
         })
-        .expect("the window opens");
-        cx.activate(true);
+        .detach();
     });
 }
 
