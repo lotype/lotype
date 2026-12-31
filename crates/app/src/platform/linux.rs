@@ -53,3 +53,7 @@ pub fn configure_window(opts: &mut WindowOptions, title: &str) {
         traffic_light_position: None,
     });
 }
+
+pub fn read_clipboard_html() -> Option<String> {
+    None
+}

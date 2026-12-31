@@ -58,3 +58,17 @@ pub fn configure_window(opts: &mut WindowOptions, title: &str) {
     // lights with reliable contrast instead of washing out behind BlurredView.
     opts.window_background = WindowBackgroundAppearance::Opaque;
 }
+
+/// Reads `NSPasteboard`'s HTML flavor without `unsafe` FFI by querying
+/// `osascript` for `«class HTML»` and hex-decoding the UTF-8 payload.
+pub fn read_clipboard_html() -> Option<String> {
+    let output = std::process::Command::new("osascript")
+        .args(["-e", "the clipboard as «class HTML»"])
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let stdout = std::str::from_utf8(&output.stdout).ok()?;
+    super::parse_osascript_html_hex(stdout)
+}

@@ -376,6 +376,7 @@ impl AppWindow {
                     let header_host = host.clone();
                     let header_page_id = page_id.clone();
                     let mut ed_view = EditorView::new(make_editor(doc), cx)
+                        .with_html_clipboard_reader(crate::platform::read_clipboard_html)
                         .with_spacing(editor_spacing)
                         .with_header(move |_, cx| {
                             header_host

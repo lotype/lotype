@@ -63,3 +63,46 @@ pub fn traffic_light_inset() -> f32 {
         12.0
     }
 }
+
+/// Reads rich `text/html` content from the host clipboard when supported.
+pub fn read_clipboard_html() -> Option<String> {
+    #[cfg(target_os = "macos")]
+    {
+        macos::read_clipboard_html()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        linux::read_clipboard_html()
+    }
+}
+
+/// Caps decoded clipboard HTML reads to 4 MiB (8 MiB of hex).
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+const MAX_HTML_HEX: usize = 8 << 20;
+
+/// Parses `osascript -e 'the clipboard as «class HTML»'` output into UTF-8 HTML.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub(super) fn parse_osascript_html_hex(output: &str) -> Option<String> {
+    let trimmed = output.trim();
+    let inner = trimmed.strip_prefix("«data HTML")?.strip_suffix('»')?;
+    if inner.is_empty() || inner.len() > MAX_HTML_HEX {
+        return None;
+    }
+    let bytes = hex::decode(inner).ok()?;
+    String::from_utf8(bytes).ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_osascript_html_hex;
+
+    #[test]
+    fn parses_osascript_html_hex_payload() {
+        let html = "<h2>Hello</h2>";
+        let payload = format!("«data HTML{}»\n", hex::encode(html));
+        assert_eq!(parse_osascript_html_hex(&payload).as_deref(), Some(html));
+        assert_eq!(parse_osascript_html_hex("«data HTML»"), None);
+        assert_eq!(parse_osascript_html_hex("«data RTFD00»"), None);
+        assert_eq!(parse_osascript_html_hex("«data HTMLzz»"), None);
+    }
+}
