@@ -154,6 +154,21 @@ impl Workspace {
         Ok(())
     }
 
+    /// Returns the collaboration link configured for `page_id`, if any.
+    pub fn collab_link(&self, page_id: &PageId) -> Option<crate::CollabLink> {
+        self.manifest.collab_link(page_id)
+    }
+
+    /// Updates or clears the collaboration link for `page_id` and persists the manifest.
+    pub async fn set_collab_link(
+        &mut self,
+        page_id: &PageId,
+        link: Option<crate::CollabLink>,
+    ) -> Result<()> {
+        self.manifest.set_collab_link(page_id, link)?;
+        self.save_manifest().await
+    }
+
     /// Creates a new page with an optional initial Markdown body, persists both
     /// the document and manifest, and updates the search/backlink index.
     pub async fn create_page(

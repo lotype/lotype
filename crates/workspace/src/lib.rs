@@ -15,7 +15,7 @@ use std::fmt;
 
 pub use bundle::{ASSET_URI_PREFIX, BUNDLE_EXTENSION, WorkspaceBundle};
 pub use index::{Backlink, SearchHit, WorkspaceIndex};
-pub use manifest::{MANIFEST_DOC_ID, Manifest, PageId, PageMeta, TreeNode, now_millis};
+pub use manifest::{CollabLink, MANIFEST_DOC_ID, Manifest, PageId, PageMeta, TreeNode, now_millis};
 pub use workspace::Workspace;
 
 /// Result alias for workspace operations.
