@@ -158,6 +158,7 @@ pub struct EditorView {
     /// The other peers in the document, to draw their carets and selections.
     presence: Option<lotype_core::Presence>,
     presence_publisher: Option<collab::PresencePublisher>,
+    clipboard: clipboard::Clipboard,
     ai: ai::Ai,
 }
 
@@ -211,6 +212,7 @@ impl EditorView {
             watches: Vec::new(),
             presence: None,
             presence_publisher: None,
+            clipboard: clipboard::Clipboard::default(),
             ai: ai::Ai::default(),
         }
     }
