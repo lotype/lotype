@@ -16,6 +16,7 @@ Depend on `lotype` with a single version pin and opt into only the capabilities 
 | `lotype::core` | [`lotype-core`](https://crates.io/crates/lotype-core) | Always enabled — headless block tree, schema, commands, undo, Markdown, sync & presence |
 | `lotype::storage` | [`lotype-storage`](https://crates.io/crates/lotype-storage) | `DocId`, `DocStore`, guarded snapshot compaction, debounced `SaveTracker` / `AutoSaver`, and `SqliteStore` |
 | `lotype::ai` | [`lotype-ai`](https://crates.io/crates/lotype-ai) | Private-draft AI editing session, streaming tool parser, word diffs, and `LlmProvider` |
+| `lotype::client` | [`lotype-client`](https://crates.io/crates/lotype-client) | Tokio WebSocket sync client with Option C upgrade handshake, `ClientSender`, and optional `rustls` TLS |
 | `lotype::server` | [`lotype-server`](https://crates.io/crates/lotype-server) | Embeddable Axum WebSocket collaboration relay |
 | `lotype::ui` | [`lotype-ui`](https://crates.io/crates/lotype-ui) | Native GPUI WYSIWYG editor view, menus, toolbars, tables, AI review UI, and collaborator cursors |
 | `lotype::code` | [`lotype-code`](https://crates.io/crates/lotype-code) | Code block metadata, Twoslash directives, built-in & LSP semantic analysis, and Tree-sitter GPUI view |
@@ -31,6 +32,8 @@ Depend on `lotype` with a single version pin and opt into only the capabilities 
 | `autosave` | Tokio-driven debounced `AutoSaver` in `lotype::storage` (implies `storage`) |
 | `sqlite` | Bundled `SqliteStore` in `lotype::storage` (implies `storage`) |
 | `ai` | `lotype::ai` (`AiSession`, `LlmProvider`, streaming partial-JSON tools) |
+| `client` | `lotype::client` (`ClientConfig`, `ClientSender`, `SyncHandle`) |
+| `client-tls` | Enables `rustls` (`ring`) TLS support on `lotype::client` for `wss://` endpoints |
 | `server` | `lotype::server` (Axum WebSocket relay) |
 | `ui` | `lotype::ui` (`EditorView`, `AiPanel`; macOS, Rust 1.98+) and activates `gpui` views on enabled renderer crates |
 | `code` | `lotype::code` (adds GPUI Tree-sitter view when combined with `ui`) |
@@ -43,7 +46,7 @@ Depend on `lotype` with a single version pin and opt into only the capabilities 
 
 ```toml
 [dependencies]
-lotype = { version = "0.1.0-alpha.1", features = ["ui", "code", "diagram", "math", "sqlite", "autosave"] }
+lotype = { version = "0.1.0-alpha.2", features = ["ui", "client-tls", "code", "diagram", "math", "sqlite", "autosave"] }
 ```
 
 ```rust
