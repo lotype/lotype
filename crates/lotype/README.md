@@ -5,7 +5,7 @@
 [![Rust 1.90+](https://img.shields.io/badge/rust-1.90%2B-orange?logo=rust)](https://www.rust-lang.org)
 [![License: MIT OR Apache-2.0](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue)](#license)
 
-Umbrella crate for **Lotype**, a native Rust SDK for block-based document editors with realtime collaboration on [Loro](https://github.com/loro-dev/loro) and a GPU-rendered [GPUI](https://github.com/zed-industries/zed/tree/main/crates/gpui) WYSIWYG editor — no browser DOM, no WebView.
+Umbrella crate for **Lotype**, a native Rust SDK for block-based document editors with realtime collaboration on [Loro](https://github.com/loro-dev/loro) and a GPU-rendered [GPUI](https://github.com/zed-industries/gpui) WYSIWYG editor — no browser DOM, no WebView.
 
 Depend on `lotype` with a single version pin and opt into only the capabilities your application needs through Cargo features.
 

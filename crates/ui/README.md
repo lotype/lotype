@@ -5,7 +5,7 @@
 [![Rust 1.98+](https://img.shields.io/badge/rust-1.98%2B-orange?logo=rust)](https://www.rust-lang.org)
 [![License: MIT OR Apache-2.0](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue)](#license)
 
-Native GPU-rendered WYSIWYG block editor for [Lotype](https://github.com/lotype/lotype), built on [GPUI](https://github.com/zed-industries/zed/tree/main/crates/gpui) (`gpui-pre`) and [`gpui-component`](https://crates.io/crates/gpui-component).
+Native GPU-rendered WYSIWYG block editor for [Lotype](https://github.com/lotype/lotype), built on [GPUI](https://github.com/zed-industries/gpui) and [`gpui-component`](https://crates.io/crates/gpui-component).
 
 No DOM and no WebView: `EditorView` shapes and wraps inline text and custom inline atoms directly on the GPU, virtualizes multi-thousand-block documents, and delegates all document state and CRDT operations to [`lotype-core`](https://crates.io/crates/lotype-core).
 

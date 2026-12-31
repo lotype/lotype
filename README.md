@@ -32,7 +32,7 @@
 **Lotype** is named after the *line-o'-type* machine, which cast a whole line of text as one solid metal slug. It replaces the **Tauri + React + Tiptap/BlockNote (ProseMirror + Yjs)** stack with two native Rust layers:
 
 - **`lotype-core`** replaces **ProseMirror + Yjs** with a native block tree and stable IDs built on the [Loro](https://github.com/loro-dev/loro) CRDT.
-- **`lotype-ui`** replaces **Tiptap + BlockNote** with a GPU-rendered [GPUI](https://github.com/zed-industries/zed/tree/main/crates/gpui) editor.
+- **`lotype-ui`** replaces **Tiptap + BlockNote** with a GPU-rendered [GPUI](https://github.com/zed-industries/gpui) editor.
 
 **Why it is better:**
 
