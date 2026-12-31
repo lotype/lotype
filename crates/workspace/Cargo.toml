@@ -18,7 +18,7 @@ hex = "0.4"
 loro.workspace = true
 lotype-core.workspace = true
 lotype-storage = { workspace = true, features = ["sqlite", "autosave"] }
-rusqlite = { version = "0.43.0", features = ["bundled"] }
+rusqlite = { version = "0.44.0", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1.0.154"
 sha2 = "0.11"
