@@ -542,7 +542,7 @@ The numbered roadmap tracks the first release. Implementation through **7b** (pl
 
 | Risk | Plan |
 | :--- | :--- |
-| `gpui-pre` is a third-party GPUI snapshot pinned at `=0.3.12`, and consumers inherit the pin | Accepted for alpha; re-evaluate before a stable release |
+| `gpui` is pinned at `=0.3.0` alongside `gpui-component =1.2.0` (which still carries `gpui-pre-macros =0.3.16`), and consumers inherit the pin | Accepted for alpha; re-evaluate before a stable release |
 | A review strikes through removed blocks with text, but not what was in them; removed blocks without text are counted, not drawn | Draw a removed block's children and blocks without text when reviews ask for more (peer caret offsets past removed inline words are mapped via `map_peer_pos`) |
 | The view reads a provider's answer where it runs, on GPUI's executor: a stream that needs Tokio fails there | Said in `with_ai`: such a provider reads its stream on its own runtime and passes the events on through a channel, as `OpenAiProvider` in `lotype-app` does |
 | A model's edit is left out on accept when its block was changed or removed in the document meanwhile, however small the change | Accepted: what is accepted is what was reviewed. The session says how many were left out; merge the texts when that proves too strict |
