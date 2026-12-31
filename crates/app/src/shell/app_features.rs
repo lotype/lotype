@@ -45,10 +45,12 @@ impl AppWindow {
             PaletteAction::ImportMarkdown => self.prompt_import_markdown(window, cx),
             PaletteAction::SwitchWorkspace => {
                 self.flush_dirty_now(cx);
+                self.disconnect_collab(cx);
                 self.welcome_error = None;
                 self.show_welcome = true;
                 self.focus.focus(window, cx);
             }
+            PaletteAction::JoinSharedPage => self.open_join_collab_panel(window, cx),
             PaletteAction::CycleFont => {
                 let next = match self.prefs.editor_font {
                     EditorFontChoice::Sans => EditorFontChoice::Serif,

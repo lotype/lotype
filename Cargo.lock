@@ -4935,6 +4935,7 @@ name = "lotype"
 version = "0.1.0-alpha.1"
 dependencies = [
  "lotype-ai",
+ "lotype-client",
  "lotype-code",
  "lotype-core",
  "lotype-diagram",
@@ -4971,6 +4972,7 @@ dependencies = [
  "gpui-pre-platform",
  "keyring-core",
  "lotype-ai",
+ "lotype-client",
  "lotype-code",
  "lotype-core",
  "lotype-diagram",

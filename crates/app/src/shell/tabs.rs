@@ -219,9 +219,37 @@ pub fn render_tab_bar(
                 })),
         );
 
+    let show_collab_pill = active_id
+        .as_ref()
+        .is_some_and(|id| view.collab_link_for_page(id, cx).is_some())
+        || view.collab.active.is_some()
+        || view.collab.status != lotype_client::SyncStatus::Disconnected;
+    let collab_dot = super::collab_panel::status_color(&view.collab.status, cx);
+    let collab_text = super::collab_helpers::status_label(&view.collab.status);
+
     let right_controls = h_flex()
         .gap_1()
         .items_center()
+        .when(show_collab_pill, |r| {
+            r.child(
+                h_flex()
+                    .id("tb-collab-pill")
+                    .px_2()
+                    .py_0p5()
+                    .gap_1p5()
+                    .items_center()
+                    .rounded_full()
+                    .border_1()
+                    .border_color(border)
+                    .cursor_pointer()
+                    .hover(|s| s.bg(cx.theme().list_hover))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.open_collab_tab(cx);
+                    }))
+                    .child(div().size(px(7.)).rounded_full().bg(collab_dot))
+                    .child(div().text_xs().text_color(muted).child(collab_text)),
+            )
+        })
         .child(
             div()
                 .pr_2()

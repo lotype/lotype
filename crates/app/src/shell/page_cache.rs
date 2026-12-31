@@ -328,7 +328,7 @@ impl AppWindow {
         self.active_backlinks = cached.backlinks;
         self.active_ai_panel = cached.ai_panel;
 
-        let observed_page_id = page_id;
+        let observed_page_id = page_id.clone();
         self.save_state.last_version = Some(cached.editor.read(cx).editor().document().version());
         let editor_sub = cx.observe(&cached.editor, move |this: &mut Self, ed, cx| {
             if this.active_page_id.as_ref() != Some(&observed_page_id) {
@@ -337,6 +337,7 @@ impl AppWindow {
             let version = ed.read(cx).editor().document().version();
             if this.save_state.last_version.as_ref() != Some(&version) {
                 this.save_state.last_version = Some(version);
+                this.push_collab_local_updates(&observed_page_id, &ed, cx);
                 this.schedule_debounced_save(observed_page_id.clone(), ed, cx);
             }
             this.refresh_outline_from_editor(cx);
@@ -346,6 +347,7 @@ impl AppWindow {
 
         let focus_handle = cached.editor.read(cx).focus_handle(cx);
         self.active_editor = Some(cached.editor);
+        self.sync_collab_on_page_change(&page_id, window, cx);
         self.sync_header_inputs(window, cx);
         self.refresh_outline_from_editor(cx);
         self.notify_active_editor(cx);

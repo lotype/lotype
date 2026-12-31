@@ -6,6 +6,7 @@ use gpui_component::input::Input;
 use gpui_component::{ActiveTheme, Sizable, StyledExt, h_flex, v_flex};
 use lotype_workspace::PageId;
 
+use super::collab_panel::render_collab_panel;
 use super::emoji_picker::render_emoji_control;
 use super::{AppWindow, InspectorTab, format_timestamp};
 use crate::icons::{self, icon};
@@ -24,7 +25,8 @@ pub fn render_inspector(
         .w_full()
         .px_2()
         .py_1p5()
-        .gap_1()
+        .gap_0p5()
+        .flex_wrap()
         .border_b_1()
         .border_color(border)
         .children(InspectorTab::ALL.into_iter().map(|tab| {
@@ -47,6 +49,7 @@ pub fn render_inspector(
         InspectorTab::Properties => render_properties(view, muted, cx),
         InspectorTab::Backlinks => render_backlinks(view, muted, cx),
         InspectorTab::Ai => render_ai_tab(view, muted, cx),
+        InspectorTab::Collab => render_collab_panel(view, cx),
     };
 
     v_flex()

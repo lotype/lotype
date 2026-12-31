@@ -389,6 +389,7 @@ impl AppWindow {
                 for id in &removed {
                     view.selected_trash.remove(id);
                 }
+                view.cleanup_collab_secrets(&removed);
                 view.apply_snapshot(snap);
                 view.remove_pages_from_navigation(&removed, window, cx);
             });
@@ -434,6 +435,7 @@ impl AppWindow {
     }
 
     fn clear_active_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.disconnect_collab(cx);
         self.save_state.subscription = None;
         self.save_state.last_version = None;
         self.active_page_id = None;

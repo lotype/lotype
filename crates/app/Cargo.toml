@@ -29,6 +29,7 @@ gpui-component.workspace = true
 gpui_platform = { workspace = true, features = ["font-kit", "runtime_shaders"] }
 keyring-core = "1.1"
 lotype-ai.workspace = true
+lotype-client = { workspace = true, features = ["tls"] }
 lotype-code = { workspace = true, features = ["gpui"] }
 lotype-core.workspace = true
 lotype-diagram = { workspace = true, features = ["gpui"] }

@@ -127,6 +127,9 @@ pub struct AppPrefs {
     pub editor_spacing: EditorSpacingChoice,
     /// Maximum centered reading column width in pixels.
     pub reading_width: f32,
+    /// Collaboration display name entered on first Share/Connect.
+    #[serde(default)]
+    pub collab_display_name: Option<String>,
 }
 
 impl Default for AppPrefs {
@@ -138,6 +141,7 @@ impl Default for AppPrefs {
             editor_font: EditorFontChoice::Sans,
             editor_spacing: EditorSpacingChoice::Comfortable,
             reading_width: 720.0,
+            collab_display_name: None,
         }
     }
 }
