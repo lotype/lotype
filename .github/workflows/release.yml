@@ -31,6 +31,13 @@ jobs:
       - run: rustup toolchain install
       - run: rustup target add ${{ matrix.target }}
       - run: cargo build --release --locked -p lotype-app --target ${{ matrix.target }}
+      - name: Ad-hoc sign binary
+        shell: bash
+        run: |
+          set -euo pipefail
+          BIN="target/${{ matrix.target }}/release/lotype"
+          codesign --force --sign - --identifier dev.lotype.desktop "$BIN"
+          codesign --verify --strict --verbose=2 "$BIN"
       - name: Package archive and SHA-256 checksum
         shell: bash
         run: |
