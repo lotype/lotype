@@ -58,7 +58,7 @@ gpui-component = { workspace = true, optional = true, features = [
     "tree-sitter-zig",
 ] }
 lotype-ui = { workspace = true, optional = true }
-tree-sitter = { version = "0.26", optional = true }
+tree-sitter = { version = "0.27.2", optional = true }
 
 [features]
 # Enables the GPUI block view, Tree-sitter syntax highlighting, and Twoslash overlays.
