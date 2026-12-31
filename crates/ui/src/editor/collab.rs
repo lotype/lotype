@@ -120,6 +120,12 @@ impl EditorView {
         self
     }
 
+    /// Replaces or clears the active peer [`Presence`] displayed by this view.
+    pub fn set_presence(&mut self, presence: Option<Presence>, cx: &mut Context<Self>) {
+        self.presence = presence;
+        cx.notify();
+    }
+
     /// Sends this editor's human and AI presence over the application's transport.
     ///
     /// Supply a callback that queues messages in order for one connection.
@@ -132,6 +138,18 @@ impl EditorView {
         send: impl Fn(SyncMessage) + 'static,
         cx: &mut Context<Self>,
     ) -> Self {
+        self.set_presence_publisher(name, color, send, cx);
+        self
+    }
+
+    /// Installs or replaces the presence publisher after the view has been created.
+    pub fn set_presence_publisher(
+        &mut self,
+        name: impl Into<String>,
+        color: u32,
+        send: impl Fn(SyncMessage) + 'static,
+        cx: &mut Context<Self>,
+    ) {
         let watch = cx.observe_self(|view, _| view.publish_presence(false));
         let heartbeat = cx.spawn(async move |view, cx| {
             let mut refresh = false;
@@ -164,7 +182,15 @@ impl EditorView {
             _watch: watch,
             _heartbeat: heartbeat,
         });
-        self
+    }
+
+    /// Stops publishing presence and sends a leave packet for the active document.
+    pub fn clear_presence_publisher(&mut self) {
+        if let Some(publisher) = self.presence_publisher.take() {
+            (publisher.send)(SyncMessage::Presence(Presence::leave(
+                self.editor().document(),
+            )));
+        }
     }
 
     /// Queues the new state when it changes, or periodically to keep it alive.
@@ -253,7 +279,9 @@ impl EditorView {
                         {
                             return None;
                         }
-                        let rects = self.rectangles_between(*anchor, *head);
+                        let anchor = self.map_peer_pos(*anchor);
+                        let head = self.map_peer_pos(*head);
+                        let rects = self.rectangles_between(anchor, head);
                         // Not the side of a soft wrap the local caret is on.
                         let caret = self
                             .layouts
