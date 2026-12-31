@@ -14,6 +14,7 @@ mod changes;
 mod history;
 mod input;
 mod one_block;
+mod paste;
 mod remote;
 mod table;
 mod transaction;
@@ -21,6 +22,7 @@ mod typing;
 
 pub(crate) use crate::attrs::BLOCK_STYLE;
 pub use changes::Changes;
+pub use paste::looks_like_markdown;
 
 const MAX_UNDO_STEPS: usize = 100;
 
