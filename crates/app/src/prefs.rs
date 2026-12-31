@@ -110,6 +110,42 @@ impl EditorSpacingChoice {
     }
 }
 
+/// Release channel followed by the in-app updater.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum UpdateChannel {
+    /// Follow pre-release alpha/beta builds as well as stable releases.
+    Alpha,
+    /// Follow stable releases without a pre-release suffix only.
+    Stable,
+}
+
+impl UpdateChannel {
+    /// Human-readable label shown in Settings.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Alpha => "Alpha",
+            Self::Stable => "Stable",
+        }
+    }
+
+    /// Default channel matching the currently running binary version.
+    pub fn for_current_version() -> Self {
+        if env!("CARGO_PKG_VERSION").contains('-') {
+            Self::Alpha
+        } else {
+            Self::Stable
+        }
+    }
+}
+
+fn default_true() -> bool {
+    true
+}
+
+fn default_update_channel() -> UpdateChannel {
+    UpdateChannel::for_current_version()
+}
+
 /// Persistent preferences shared across workspaces.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AppPrefs {
@@ -130,6 +166,18 @@ pub struct AppPrefs {
     /// Collaboration display name entered on first Share/Connect.
     #[serde(default)]
     pub collab_display_name: Option<String>,
+    /// Whether to silently check for updates on launch (24h cooldown).
+    #[serde(default = "default_true")]
+    pub auto_check_updates: bool,
+    /// Release channel checked by the in-app updater.
+    #[serde(default = "default_update_channel")]
+    pub update_channel: UpdateChannel,
+    /// Unix timestamp (seconds) of the last completed update check.
+    #[serde(default)]
+    pub last_update_check: Option<u64>,
+    /// Release tag dismissed via "Skip this version".
+    #[serde(default)]
+    pub skipped_update_version: Option<String>,
 }
 
 impl Default for AppPrefs {
@@ -142,6 +190,10 @@ impl Default for AppPrefs {
             editor_spacing: EditorSpacingChoice::Comfortable,
             reading_width: 720.0,
             collab_display_name: None,
+            auto_check_updates: true,
+            update_channel: UpdateChannel::for_current_version(),
+            last_update_check: None,
+            skipped_update_version: None,
         }
     }
 }

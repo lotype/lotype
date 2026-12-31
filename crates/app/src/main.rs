@@ -8,6 +8,7 @@ mod icons;
 mod platform;
 mod prefs;
 mod shell;
+mod updater;
 
 use std::path::PathBuf;
 

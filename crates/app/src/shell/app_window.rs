@@ -22,6 +22,7 @@ use super::page_menu::{PageMenuState, render_page_menu};
 use super::settings_dialog::{SettingsDialogState, render_settings_dialog};
 use super::sidebar::render_sidebar;
 use super::tabs::{render_more_menu, render_tab_bar};
+use super::updater::UpdaterState;
 use super::vault_menu::render_vault_menu;
 use super::welcome::render_welcome;
 use super::{InspectorTab, OutlineEntry, extract_outline, word_count};
@@ -88,6 +89,7 @@ pub struct AppWindow {
     pub(crate) export_dialog: ExportDialogState,
     pub(crate) settings_dialog: SettingsDialogState,
     pub(crate) collab: CollabState,
+    pub(crate) updater: UpdaterState,
     pub(crate) focus: FocusHandle,
 }
 
@@ -234,6 +236,7 @@ impl AppWindow {
             export_dialog: ExportDialogState::default(),
             settings_dialog,
             collab,
+            updater: UpdaterState::default(),
             focus: cx.focus_handle(),
         };
 
@@ -242,6 +245,7 @@ impl AppWindow {
         }
         this.register_lifecycle_hooks(window, cx);
         this.apply_theme_preference(window, cx);
+        this.maybe_auto_check_updates(cx);
         cx.observe_window_appearance(window, |this, window, cx| {
             if this.prefs.theme_preference == ThemePreference::System {
                 this.sync_system_theme(window, cx);
