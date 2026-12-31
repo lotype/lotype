@@ -1,6 +1,9 @@
 //! Loro-backed workspace manifest storing page hierarchy, ordering, Trash state,
 //! and built-in page properties (`title`, `icon`, `tags`, `favorite`, timestamps).
 
+mod collab;
+pub use collab::CollabLink;
+
 use std::collections::HashMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::time::{SystemTime, UNIX_EPOCH};
