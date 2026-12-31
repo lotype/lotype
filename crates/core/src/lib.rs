@@ -39,7 +39,7 @@ pub use attrs::{Align, BlockColor, COLOR_NAMES, alert, attr, block, mark};
 pub use block_kind::BlockKind;
 pub use collab::{CharAnchor, Version};
 pub use document::{BlockId, Document, MAX_DEPTH};
-pub use editor::{Changes, Editor};
+pub use editor::{Changes, Editor, looks_like_markdown};
 pub use error::{Error, Result};
 pub use keymap::{Command, KeyBinding, default_keymap};
 pub use manifest::{
