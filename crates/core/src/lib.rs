@@ -47,6 +47,7 @@ pub use manifest::{
     SYNC_CAPABILITIES_HEADER, SYNC_MANIFEST_TAG, SYNC_PROTOCOL_HEADER, SYNC_PROTOCOL_VERSION,
     SchemaDiff, SchemaManifest, header_has_capability,
 };
+pub use markdown::html_to_markdown;
 pub use presence::{Collaborator, MAX_PRESENCE_BYTES, PRESENCE_TIMEOUT, Presence};
 pub use schema::{
     BlockSpec, Content, Expand, InlineSpec, MAX_HEADING_LEVEL, MarkSpec, Role, Schema,

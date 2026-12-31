@@ -154,6 +154,25 @@ impl Editor {
         if !looks_like_markdown(text) {
             return Ok(false);
         }
+        self.paste_markdown_at_selection(text)
+    }
+
+    /// Converts an HTML clipboard fragment to Markdown and pastes it as blocks
+    /// and marks when it carries semantic formatting or multiple blocks.
+    ///
+    /// Returns `Ok(false)` inside code blocks and table cells, when the HTML
+    /// has no formatting/structure (such as syntax-highlighted `<div><span>`
+    /// snippets from code editors), or when the converted Markdown is empty,
+    /// so callers can fall back to plain text.
+    pub fn paste_html(&mut self, html: &str) -> Result<bool> {
+        let (md, rich) = crate::markdown::convert_html(html);
+        if !rich || md.trim().is_empty() {
+            return Ok(false);
+        }
+        self.paste_markdown_at_selection(&md)
+    }
+
+    fn paste_markdown_at_selection(&mut self, text: &str) -> Result<bool> {
         match self.selection.clone() {
             Some(Selection::Text { anchor, head }) => {
                 let (start, _) = self.doc.ordered(anchor, head)?;
@@ -269,5 +288,26 @@ mod tests {
 
         let mut code_ed = editor(vec![block("code_block", vec!["<a>".into()])]);
         assert!(!code_ed.paste_smart("## Heading").unwrap());
+    }
+
+    #[test]
+    fn paste_html_renders_rich_fragments_and_skips_plain_or_code() {
+        let h2 = |text: &str| block("heading", vec![text.into()]).attr("level", 2);
+        let mut ed = editor(blocks![p!["<a>"]]);
+        assert!(
+            ed.paste_html("<h2>Web</h2><p>Hello <strong>world</strong></p>")
+                .unwrap()
+        );
+        assert_editor(&ed, vec![h2("Web"), p!["Hello ", b!["world"], "<a>"]]);
+
+        let mut plain_ed = editor(blocks![p!["<a>"]]);
+        assert!(
+            !plain_ed
+                .paste_html(r#"<div style="color:#fff"><span>fn main()</span></div>"#)
+                .unwrap()
+        );
+
+        let mut code_ed = editor(vec![block("code_block", vec!["<a>".into()])]);
+        assert!(!code_ed.paste_html("<h2>Nope</h2>").unwrap());
     }
 }
