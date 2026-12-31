@@ -6,6 +6,9 @@ mod app_keys;
 mod app_page;
 mod app_window;
 mod app_workspace;
+mod collab;
+mod collab_helpers;
+mod collab_panel;
 mod command_palette;
 mod emoji_picker;
 mod export_dialog;
@@ -36,11 +39,19 @@ pub enum InspectorTab {
     Backlinks,
     /// Whole-document AI chat panel.
     Ai,
+    /// Per-page realtime collaboration settings, status, and collaborators.
+    Collab,
 }
 
 impl InspectorTab {
     /// Ordered tabs shown in the inspector header.
-    pub const ALL: [Self; 4] = [Self::Outline, Self::Properties, Self::Backlinks, Self::Ai];
+    pub const ALL: [Self; 5] = [
+        Self::Outline,
+        Self::Properties,
+        Self::Backlinks,
+        Self::Ai,
+        Self::Collab,
+    ];
 
     /// Display label.
     pub fn label(self) -> &'static str {
@@ -49,6 +60,7 @@ impl InspectorTab {
             Self::Properties => "Properties",
             Self::Backlinks => "Backlinks",
             Self::Ai => "AI",
+            Self::Collab => "Collab",
         }
     }
 }

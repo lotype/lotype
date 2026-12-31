@@ -14,6 +14,7 @@ use lotype_ui::{AiPanel, EditorView};
 use lotype_workspace::{Backlink, PageId, PageMeta, TreeNode, Workspace};
 
 use super::app_page::ActiveSaveState;
+use super::collab::CollabState;
 use super::command_palette::{CommandPaletteState, render_palette};
 use super::export_dialog::{ExportDialogState, render_export_dialog};
 use super::inspector::render_inspector;
@@ -86,6 +87,7 @@ pub struct AppWindow {
     pub(crate) palette: CommandPaletteState,
     pub(crate) export_dialog: ExportDialogState,
     pub(crate) settings_dialog: SettingsDialogState,
+    pub(crate) collab: CollabState,
     pub(crate) focus: FocusHandle,
 }
 
@@ -173,6 +175,7 @@ impl AppWindow {
 
         let palette = CommandPaletteState::new(window, cx);
         let settings_dialog = SettingsDialogState::new(window, cx);
+        let collab = CollabState::new(&prefs, window, cx);
         let to_open = initial_workspace.or_else(|| {
             prefs
                 .last_workspace
@@ -230,6 +233,7 @@ impl AppWindow {
             palette,
             export_dialog: ExportDialogState::default(),
             settings_dialog,
+            collab,
             focus: cx.focus_handle(),
         };
 
