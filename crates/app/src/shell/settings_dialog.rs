@@ -388,7 +388,8 @@ pub fn render_settings_dialog(
                                         div().text_xs().text_color(muted).child("TRASH AUTO-PURGE"),
                                     )
                                     .child(purge_row),
-                            ),
+                            )
+                            .child(super::updater_panel::render_updates_section(view, cx)),
                     )
                     .child(
                         h_flex()

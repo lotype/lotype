@@ -259,6 +259,10 @@ pub fn render_sidebar(
                                 cx.notify();
                             })),
                     )
+                    .when_some(
+                        super::updater_panel::render_update_pill(view, cx),
+                        |row, pill| row.child(pill),
+                    )
                     .child(
                         Button::new("sb-settings")
                             .xsmall()

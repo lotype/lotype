@@ -51,6 +51,10 @@ impl AppWindow {
                 self.focus.focus(window, cx);
             }
             PaletteAction::JoinSharedPage => self.open_join_collab_panel(window, cx),
+            PaletteAction::CheckForUpdates => {
+                self.open_updates_settings(window, cx);
+                self.check_for_updates(true, cx);
+            }
             PaletteAction::CycleFont => {
                 let next = match self.prefs.editor_font {
                     EditorFontChoice::Sans => EditorFontChoice::Serif,

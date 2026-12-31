@@ -19,6 +19,8 @@ mod settings_dialog;
 mod sidebar;
 mod tabs;
 mod trash_section;
+mod updater;
+mod updater_panel;
 mod vault_menu;
 mod welcome;
 

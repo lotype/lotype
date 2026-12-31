@@ -22,6 +22,7 @@ pub enum PaletteAction {
     ImportMarkdown,
     SwitchWorkspace,
     JoinSharedPage,
+    CheckForUpdates,
     CycleFont,
 }
 
@@ -189,6 +190,7 @@ pub fn matching_commands(
         ("Mirror All Pages to .md", "", PaletteAction::MirrorMarkdown),
         ("Import Markdown File…", "", PaletteAction::ImportMarkdown),
         ("Join Shared Page…", "", PaletteAction::JoinSharedPage),
+        ("Check for Updates…", "", PaletteAction::CheckForUpdates),
         (
             "Cycle Editor Font (Sans / Serif / Mono)",
             "",
