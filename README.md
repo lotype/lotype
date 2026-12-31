@@ -42,6 +42,55 @@
 
 The first release targets **Rust/GPUI applications on macOS** (Intel and Apple Silicon). See [ARCHITECTURE.md](ARCHITECTURE.md) for the design and its trade-offs.
 
+## Install the desktop app
+
+Lotype ships a reference desktop notes app (`lotype-app`) as a single binary for **macOS 13.0+** (Apple Silicon and Intel):
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/lotype/lotype/main/scripts/install.sh | sh
+```
+
+The installer pulls the latest release (falling back to the newest pre-release), verifies the `.sha256` checksum, places the binary at `~/.local/bin/lotype`, and creates a `Lotype.app` launcher in `/Applications` (or `~/Applications`).
+
+- Prefer manual download? Grab the archive and checksum from [GitHub Releases](https://github.com/lotype/lotype/releases).
+- Custom install path or CLI-only? Run `sh scripts/install.sh --help` (`--prefix`, `--no-app-bundle`).
+
+## Using the SDK
+
+Use the umbrella crate [`lotype`](https://crates.io/crates/lotype) to depend on only the layers you need:
+
+```toml
+[dependencies]
+# Headless core only (Rust 1.90+)
+lotype = "0.1.0-alpha.2"
+
+# Or opt into sync, storage, AI, and GPUI editor views (ui requires macOS, Rust 1.98+)
+# lotype = { version = "0.1.0-alpha.2", features = ["ui", "client-tls", "code", "diagram", "math", "sqlite", "autosave"] }
+```
+
+```rust
+use lotype::core::{Document, Editor, Schema, block};
+
+let mut doc = Document::new(Schema::builtin());
+let id = doc.insert_block(None, 0, block::PARAGRAPH).unwrap();
+doc.insert_text(id, 0, "Hello, Lotype!").unwrap();
+
+let editor = Editor::new(doc);
+assert_eq!(editor.document().plain_text(id).unwrap(), "Hello, Lotype!");
+```
+
+| Feature | What it adds |
+| :--- | :--- |
+| *(default)* | `lotype::core` — block tree, schema, commands, undo, Markdown, sync & presence |
+| `storage`, `sqlite`, `autosave` | `DocStore` trait, bundled SQLite store, and debounced Tokio autosaver |
+| `client`, `client-tls` | Tokio WebSocket sync client (`ClientSender`, optional `rustls` TLS) |
+| `server` | Embeddable Axum WebSocket collaboration relay |
+| `ai` | Private-draft AI editing sessions, streaming tool parser, and word diffs |
+| `ui` | Native GPUI WYSIWYG `EditorView` (macOS, Rust 1.98+) |
+| `code`, `diagram`, `math` | Code/Twoslash, Mermaid diagrams, and KaTeX math blocks (GPUI views when combined with `ui`) |
+
+See [`crates/lotype/README.md`](crates/lotype/README.md) and [docs.rs/lotype](https://docs.rs/lotype) for the full feature list.
+
 ## License
 
 Licensed under either of
