@@ -160,6 +160,54 @@ impl EditorView {
         // A change of the block's type or style alone has no words to mark.
         (!marks.is_empty()).then_some((spans, marks))
     }
+
+    /// Maps a peer's byte offset in the live document to the displayed byte offset
+    /// when `block` is currently showing an AI word-diff review.
+    pub(super) fn map_peer_pos(&self, pos: lotype_core::Pos) -> lotype_core::Pos {
+        let Some(offset) = self.ai_review_mapped_offset(pos.block, pos.offset) else {
+            return pos;
+        };
+        lotype_core::Pos::new(pos.block, offset)
+    }
+
+    fn ai_review_mapped_offset(&self, block: BlockId, offset: usize) -> Option<usize> {
+        let reviewing = self.ai_state() == Some(&AiState::Reviewing);
+        if !reviewing
+            || self.ai_is_struck(block)
+            || !self.ai.changes.contains(&Change::Updated(block))
+        {
+            return None;
+        }
+        let was = self.ai.session.as_ref()?.original_spans(block)?;
+        let is = self.editor.document().spans(block).ok()?;
+        let old: String = was.iter().map(|s| s.text.as_str()).collect();
+        let new: String = is.iter().map(|s| s.text.as_str()).collect();
+        Some(map_reviewed_offset(&old, &new, offset))
+    }
+}
+
+/// Shifts a byte `offset` in `new` past struck-through `Diff::Removed` spans
+/// inserted when rendering `word_diff(old, new)`.
+pub(super) fn map_reviewed_offset(old: &str, new: &str, offset: usize) -> usize {
+    let clamped = offset.min(new.len());
+    let mut new_at = 0;
+    let mut shown_at = 0;
+    for part in word_diff(old, new) {
+        match part {
+            Diff::Removed(range) => {
+                shown_at += range.len();
+            }
+            Diff::Kept(range) | Diff::Added(range) => {
+                let len = range.len();
+                if clamped <= new_at + len {
+                    return shown_at + (clamped - new_at);
+                }
+                new_at += len;
+                shown_at += len;
+            }
+        }
+    }
+    shown_at
 }
 
 /// The part of `spans` in `range` of their text, in bytes that end
@@ -178,4 +226,29 @@ fn spans_in(spans: &[Span], range: Range<usize>) -> Vec<Span> {
         at = end;
     }
     part
+}
+
+#[cfg(test)]
+mod tests {
+    use super::map_reviewed_offset;
+
+    #[test]
+    fn maps_offsets_past_removed_ai_review_words() {
+        let old = "hello old world";
+        let new = "hello new world";
+        // word_diff emits Kept("hello "), Removed("old") [3 bytes], Added("new"), Kept(" world").
+        assert_eq!(map_reviewed_offset(old, new, 0), 0);
+        assert_eq!(map_reviewed_offset(old, new, 6), 6); // right before Removed("old")
+        assert_eq!(map_reviewed_offset(old, new, 7), 10); // inside Added("new") after "old"
+        assert_eq!(map_reviewed_offset(old, new, 10), 13); // start of "world" after "old"
+        assert_eq!(map_reviewed_offset(old, new, new.len()), new.len() + 3);
+    }
+
+    #[test]
+    fn unchanged_or_clamped_offsets_stay_in_bounds() {
+        let old = "same text";
+        let new = "same text";
+        assert_eq!(map_reviewed_offset(old, new, 4), 4);
+        assert_eq!(map_reviewed_offset(old, new, 99), new.len());
+    }
 }
