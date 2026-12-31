@@ -158,6 +158,26 @@ pub enum ClientCommand {
     Disconnect,
 }
 
+/// Cloneable command sender for a running [`SyncHandle`].
+#[derive(Clone)]
+pub struct ClientSender {
+    commands: mpsc::UnboundedSender<ClientCommand>,
+    disconnect: watch::Sender<bool>,
+}
+
+impl ClientSender {
+    /// Queues a command to send on the active WebSocket connection.
+    ///
+    /// Non-disconnect commands queued during reconnect backoff are buffered in FIFO
+    /// order and flushed after the next connection succeeds.
+    pub fn send(&self, cmd: ClientCommand) -> bool {
+        if matches!(cmd, ClientCommand::Disconnect) {
+            let _ = self.disconnect.send(true);
+        }
+        self.commands.send(cmd).is_ok()
+    }
+}
+
 /// Handle to a running background sync session.
 pub struct SyncHandle {
     /// Inbound event stream for the owning thread.
@@ -168,6 +188,14 @@ pub struct SyncHandle {
 }
 
 impl SyncHandle {
+    /// Returns a cloneable sender for forwarding updates or presence from UI callbacks.
+    pub fn sender(&self) -> ClientSender {
+        ClientSender {
+            commands: self.commands.clone(),
+            disconnect: self.disconnect.clone(),
+        }
+    }
+
     /// Queues a command to send on the active WebSocket connection.
     ///
     /// Non-disconnect commands queued during reconnect backoff are buffered in FIFO

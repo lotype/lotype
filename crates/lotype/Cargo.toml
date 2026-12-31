@@ -13,10 +13,11 @@ categories.workspace = true
 readme = "README.md"
 
 [package.metadata.docs.rs]
-features = ["ai", "autosave", "code", "diagram", "math", "server", "sqlite", "storage", "test-support", "ui"]
+features = ["ai", "autosave", "client", "client-tls", "code", "diagram", "math", "server", "sqlite", "storage", "test-support", "ui"]
 
 [dependencies]
 lotype-ai = { workspace = true, optional = true }
+lotype-client = { workspace = true, optional = true }
 lotype-code = { workspace = true, optional = true }
 lotype-core.workspace = true
 lotype-diagram = { workspace = true, optional = true }
@@ -29,6 +30,10 @@ lotype-ui = { workspace = true, optional = true }
 default = []
 # AI session, provider trait, tools, private draft, and replay.
 ai = ["dep:lotype-ai"]
+# Tokio WebSocket sync client with Option C capability negotiation.
+client = ["dep:lotype-client"]
+# Enables rustls (ring) TLS support on `lotype-client` for `wss://` endpoints.
+client-tls = ["client", "lotype-client/tls"]
 # Code block metadata, Twoslash directives, and built-in/LSP analysis;
 # enables the GPUI view and Tree-sitter highlighting when combined with `ui`.
 code = ["dep:lotype-code"]

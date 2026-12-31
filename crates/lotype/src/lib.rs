@@ -7,6 +7,10 @@
 //!   undo, sync updates, awareness, and Markdown (`lotype-core`).
 //! - `ai`: AI session, provider trait, tools, private draft, and replay
 //!   (`lotype-ai`).
+//! - `client`: Tokio WebSocket sync client with Option C capability
+//!   negotiation (`lotype-client`).
+//! - `client-tls`: enables `rustls` (`ring`) TLS support on `client` for
+//!   `wss://` endpoints.
 //! - `code`: code block metadata, Twoslash directives, and built-in/LSP
 //!   analysis (`lotype-code`). Combining `code` with `ui` also enables the
 //!   GPUI code block view and Tree-sitter syntax highlighting.
@@ -48,6 +52,10 @@ pub use lotype_core as core;
 #[cfg(feature = "ai")]
 #[doc(inline)]
 pub use lotype_ai as ai;
+
+#[cfg(feature = "client")]
+#[doc(inline)]
+pub use lotype_client as client;
 
 #[cfg(feature = "code")]
 #[doc(inline)]
