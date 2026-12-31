@@ -147,6 +147,8 @@ impl EditorView {
             self.cut(cx);
         } else if name == "Mod-v" {
             self.paste(cx);
+        } else if name == "Mod-Shift-v" {
+            self.paste_plain_text(cx);
         } else {
             self.run_binding(&name, window, cx);
             return;

@@ -1,9 +1,10 @@
-//! Copy, cut and paste. The clipboard holds the selection as plain text
-//! for other applications, and whole, as a document of its own, for
-//! editors like this one: Markdown would lose underline, colors and atoms.
+//! Copy, cut and paste. The clipboard holds the selection as Markdown (or
+//! plain tab-separated text for table cells / raw text for single code blocks)
+//! for other applications, and whole as a Loro document snapshot for editors
+//! like this one so underline, colors, and atoms round-trip losslessly.
 
 use gpui::{ClipboardItem, Context};
-use lotype_core::Selection;
+use lotype_core::{Role, Selection};
 use lotype_storage::restore_with_schema;
 
 use super::EditorView;
@@ -21,10 +22,15 @@ impl EditorView {
     /// Puts the selected text on the clipboard. Returns whether there was some.
     pub(crate) fn copy(&mut self, cx: &mut Context<Self>) -> bool {
         let doc = self.editor.document();
-        let slice = match self.editor.selection() {
-            Some(Selection::Text { anchor, head }) if anchor != head => doc.slice(*anchor, *head),
-            Some(Selection::Blocks(blocks)) => doc.slice_blocks(blocks),
-            Some(Selection::Cells { anchor, head }) => doc.slice_cells(*anchor, *head),
+        let selection = self.editor.selection().cloned();
+        let (slice, raw_plain) = match &selection {
+            Some(Selection::Text { anchor, head }) if anchor != head => {
+                let single_code =
+                    anchor.block == head.block && doc.role(anchor.block) == Role::Code;
+                (doc.slice(*anchor, *head), single_code)
+            }
+            Some(Selection::Blocks(blocks)) => (doc.slice_blocks(blocks), false),
+            Some(Selection::Cells { anchor, head }) => (doc.slice_cells(*anchor, *head), true),
             _ => return false,
         };
         let Ok(slice) = slice else {
@@ -37,7 +43,17 @@ impl EditorView {
         if bytes.len() > MAX_HEX / 2 {
             return false;
         }
-        let text = slice.to_plain_text();
+        let text = if raw_plain {
+            slice.to_plain_text()
+        } else {
+            let md = slice.to_markdown();
+            let trimmed = md.trim_end_matches('\n');
+            if trimmed.is_empty() {
+                slice.to_plain_text()
+            } else {
+                trimmed.to_owned()
+            }
+        };
         let mut metadata = String::with_capacity(TAG.len() + bytes.len() * 2);
         metadata.push_str(TAG);
         for byte in bytes {
@@ -54,9 +70,10 @@ impl EditorView {
         }
     }
 
-    /// Pastes what this or another editor of ours copied, whole, and
-    /// anything else as plain text. Copied bytes are read as a peer's
-    /// update is: what the schema lacks is left out.
+    /// Pastes what this or another editor of ours copied, whole; external
+    /// Markdown blocks or registered fenced blocks as structured blocks; and
+    /// anything else as plain text. Copied bytes are read as a peer's update
+    /// is: what the schema lacks is left out.
     pub(crate) fn paste(&mut self, cx: &mut Context<Self>) {
         let Some(item) = cx.read_from_clipboard() else {
             return;
@@ -69,13 +86,20 @@ impl EditorView {
             restore_with_schema(schema, [from_hex(hex)?]).ok()
         });
         // A copy that cannot go here, as blocks too deep for it, goes in
-        // as its plain text. Plain text holding a single schema-registered
-        // fenced block (such as ```mermaid) pastes back as that block.
+        // as Markdown or plain text. Plain text holding a single registered
+        // fenced block or unambiguous block-level Markdown renders as blocks.
         let pasted = copied.is_some_and(|copied| self.editor.paste_document(&copied).is_ok());
         if !pasted
             && let Some(text) = item.text()
-            && !self.editor.paste_fenced(&text).unwrap_or(false)
+            && !self.editor.paste_smart(&text).unwrap_or(false)
         {
+            self.editor.paste_text(&text).ok();
+        }
+    }
+
+    /// Pastes clipboard text verbatim without interpreting Loro metadata or Markdown.
+    pub(crate) fn paste_plain_text(&mut self, cx: &mut Context<Self>) {
+        if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
             self.editor.paste_text(&text).ok();
         }
     }
