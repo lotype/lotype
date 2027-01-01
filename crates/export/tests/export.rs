@@ -377,3 +377,158 @@ fn pdf_export_handles_linebreaks_leading_markers_bmp_and_corrupt_images() {
     let bytes = lotype_export::export_pdf(&ir).unwrap();
     assert!(bytes.starts_with(b"%PDF-"), "expected PDF header");
 }
+
+#[test]
+fn docx_export_uses_heading_styles_clickable_files_and_validates_links() {
+    use lotype_core::Align;
+    use lotype_export::ir::{
+        ExportBlock, ExportDoc, ExportInline, ExportSection, InlineStyle, is_safe_link_url,
+    };
+
+    assert!(is_safe_link_url("https://lotype.dev/docs"));
+    assert!(is_safe_link_url("http://example.com"));
+    assert!(is_safe_link_url("mailto:hi@lotype.dev"));
+    assert!(!is_safe_link_url("javascript:alert(1)"));
+    assert!(!is_safe_link_url("data:text/html,<script>"));
+    assert!(!is_safe_link_url("https://example.com\nfoo"));
+
+    let ir = ExportDoc {
+        title: "Semantics & Links".into(),
+        metadata: None,
+        options: ExportOptions::default(),
+        sections: vec![ExportSection {
+            title: "Semantics & Links".into(),
+            metadata: None,
+            blocks: vec![
+                ExportBlock::Heading {
+                    level: 2,
+                    align: Align::Left,
+                    inlines: vec![ExportInline::Text {
+                        text: "Section Two".into(),
+                        style: InlineStyle::default(),
+                    }],
+                },
+                ExportBlock::Paragraph {
+                    depth: 0,
+                    align: Align::Left,
+                    text_color: None,
+                    bg_color: None,
+                    inlines: vec![
+                        ExportInline::Text {
+                            text: "Safe".into(),
+                            style: InlineStyle {
+                                link: Some("https://lotype.dev".into()),
+                                ..InlineStyle::default()
+                            },
+                        },
+                        ExportInline::Text {
+                            text: "Bad".into(),
+                            style: InlineStyle {
+                                link: Some("javascript:alert(1)".into()),
+                                ..InlineStyle::default()
+                            },
+                        },
+                    ],
+                },
+                ExportBlock::File {
+                    name: "Spec PDF".into(),
+                    url: "https://lotype.dev/spec.pdf".into(),
+                },
+                ExportBlock::File {
+                    name: "Blocked".into(),
+                    url: "javascript:void(0)".into(),
+                },
+            ],
+        }],
+    };
+    let bytes = export_docx(&ir).unwrap();
+    let mut zip = ZipArchive::new(Cursor::new(bytes)).unwrap();
+    let mut doc_xml = String::new();
+    zip.by_name("word/document.xml")
+        .unwrap()
+        .read_to_string(&mut doc_xml)
+        .unwrap();
+    let mut styles_xml = String::new();
+    zip.by_name("word/styles.xml")
+        .unwrap()
+        .read_to_string(&mut styles_xml)
+        .unwrap();
+    let mut rels_xml = String::new();
+    zip.by_name("word/_rels/document.xml.rels")
+        .unwrap()
+        .read_to_string(&mut rels_xml)
+        .unwrap();
+
+    assert!(doc_xml.contains("w:pStyle w:val=\"Heading2\""));
+    assert!(doc_xml.contains("w:outlineLvl w:val=\"1\""));
+    assert!(styles_xml.contains("w:styleId=\"Heading2\""));
+    assert!(styles_xml.contains("w:styleId=\"Heading5\""));
+    assert!(rels_xml.contains("https://lotype.dev"));
+    assert!(rels_xml.contains("https://lotype.dev/spec.pdf"));
+    assert!(!rels_xml.contains("javascript:"));
+    assert_eq!(doc_xml.matches("w:hyperlink").count(), 4);
+}
+
+#[cfg(feature = "pdf")]
+#[test]
+fn pdf_export_links_files_and_rejects_unsafe_schemes() {
+    use lotype_core::Align;
+    use lotype_export::ir::{ExportBlock, ExportDoc, ExportInline, ExportSection, InlineStyle};
+
+    let ir = ExportDoc {
+        title: "PDF Links".into(),
+        metadata: None,
+        options: ExportOptions::default(),
+        sections: vec![ExportSection {
+            title: "PDF Links".into(),
+            metadata: None,
+            blocks: vec![
+                ExportBlock::Heading {
+                    level: 2,
+                    align: Align::Left,
+                    inlines: vec![ExportInline::Text {
+                        text: "Links".into(),
+                        style: InlineStyle::default(),
+                    }],
+                },
+                ExportBlock::Paragraph {
+                    depth: 0,
+                    align: Align::Left,
+                    text_color: None,
+                    bg_color: None,
+                    inlines: vec![
+                        ExportInline::Text {
+                            text: "Website".into(),
+                            style: InlineStyle {
+                                link: Some("https://lotype.dev".into()),
+                                ..InlineStyle::default()
+                            },
+                        },
+                        ExportInline::Text {
+                            text: "Unsafe".into(),
+                            style: InlineStyle {
+                                link: Some("javascript:alert(1)".into()),
+                                ..InlineStyle::default()
+                            },
+                        },
+                    ],
+                },
+                ExportBlock::File {
+                    name: "Spec PDF".into(),
+                    url: "https://lotype.dev/spec.pdf".into(),
+                },
+                ExportBlock::File {
+                    name: "Blocked".into(),
+                    url: "file:///etc/passwd".into(),
+                },
+            ],
+        }],
+    };
+    let bytes = lotype_export::export_pdf(&ir).unwrap();
+    assert!(bytes.starts_with(b"%PDF-"), "expected PDF header");
+    let raw = String::from_utf8_lossy(&bytes);
+    assert!(raw.contains("https://lotype.dev"));
+    assert!(raw.contains("https://lotype.dev/spec.pdf"));
+    assert!(!raw.contains("javascript:"));
+    assert!(!raw.contains("file:///etc/passwd"));
+}

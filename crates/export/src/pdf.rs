@@ -17,8 +17,8 @@ use typst_layout::PagedDocument;
 use typst_pdf::PdfOptions;
 
 use crate::ir::{
-    ExportBlock, ExportDoc, ExportInline, ExportListKind, InlineStyle, margins_mm, named_bg_hex,
-    named_color_hex, page_size_mm,
+    ExportBlock, ExportDoc, ExportInline, ExportListKind, InlineStyle, is_safe_link_url,
+    margins_mm, named_bg_hex, named_color_hex, page_size_mm,
 };
 use crate::{ExportError, ExportFont, Result};
 
@@ -352,10 +352,19 @@ fn write_block(
         }
         ExportBlock::File { name, url } => {
             let label = if name.is_empty() { url } else { name };
-            out.push_str(&format!(
-                "#text(fill: rgb(\"#2563EB\"))[📎 {}]\n\n",
-                escape_typst(label)
-            ));
+            let trimmed = url.trim();
+            if is_safe_link_url(trimmed) {
+                out.push_str(&format!(
+                    "#link(\"{}\")[#text(fill: rgb(\"#2563EB\"))[#underline[📎 {}]]]\n\n",
+                    escape_string(trimmed),
+                    escape_typst(label)
+                ));
+            } else {
+                out.push_str(&format!(
+                    "#text(fill: rgb(\"#2563EB\"))[📎 {}]\n\n",
+                    escape_typst(label)
+                ));
+            }
         }
     }
 }
@@ -412,7 +421,18 @@ fn style_inline(text: &str, style: &InlineStyle) -> String {
     if let Some(bg) = &style.bg_color {
         body = format!("#highlight(fill: rgb(\"#{}\"))[{body}]", named_bg_hex(bg));
     }
-    if let Some(url) = &style.link {
+    if let Some(url) = style
+        .link
+        .as_deref()
+        .map(str::trim)
+        .filter(|url| is_safe_link_url(url))
+    {
+        if !style.underline {
+            body = format!("#underline[{body}]");
+        }
+        if style.text_color.is_none() {
+            body = format!("#text(fill: rgb(\"#2563EB\"))[{body}]");
+        }
         body = format!("#link(\"{}\")[{body}]", escape_string(url));
     }
     body
