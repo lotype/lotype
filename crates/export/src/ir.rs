@@ -561,3 +561,14 @@ pub fn font_family(font: ExportFont) -> &'static str {
         ExportFont::Mono => "Menlo",
     }
 }
+
+/// Returns whether `url` uses an allowed external hyperlink scheme
+/// (`http://`, `https://`, or `mailto:`) without control characters.
+pub fn is_safe_link_url(url: &str) -> bool {
+    let trimmed = url.trim();
+    if trimmed.is_empty() || trimmed.chars().any(char::is_control) {
+        return false;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    lower.starts_with("http://") || lower.starts_with("https://") || lower.starts_with("mailto:")
+}

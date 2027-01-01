@@ -4,16 +4,26 @@ use std::io::Cursor;
 
 use docx_rs::{
     AlignmentType, BreakType, Docx, Hyperlink, HyperlinkType, IndentLevel, Paragraph, Run,
-    RunFonts, Shading, ShdType, Table, TableBorders, TableCell, TableCellBorders, TableRow,
-    WidthType,
+    RunFonts, Shading, ShdType, Style, StyleType, Table, TableBorders, TableCell, TableCellBorders,
+    TableRow, WidthType,
 };
 use lotype_core::Align;
 
 use crate::ir::{
-    ExportBlock, ExportDoc, ExportInline, ExportListKind, InlineStyle, font_family, margins_mm,
-    named_bg_hex, named_color_hex, page_size_mm,
+    ExportBlock, ExportDoc, ExportInline, ExportListKind, InlineStyle, font_family,
+    is_safe_link_url, margins_mm, named_bg_hex, named_color_hex, page_size_mm,
 };
 use crate::{ExportError, Result};
+
+fn heading_size(level: u8) -> usize {
+    match level.clamp(1, 5) {
+        1 => 40,
+        2 => 32,
+        3 => 28,
+        4 => 24,
+        _ => 22,
+    }
+}
 
 /// Exports `doc` to `.docx` bytes.
 pub fn export_docx(doc: &ExportDoc) -> Result<Vec<u8>> {
@@ -30,6 +40,17 @@ pub fn export_docx(doc: &ExportDoc) -> Result<Vec<u8>> {
         );
 
     let base_font = font_family(doc.options.font);
+    for level in 1u8..=5 {
+        let style = Style::new(format!("Heading{level}"), StyleType::Paragraph)
+            .name(format!("heading {level}"))
+            .based_on("Normal")
+            .next("Normal")
+            .outline_lvl(usize::from(level - 1))
+            .size(heading_size(level))
+            .bold()
+            .fonts(RunFonts::new().ascii(base_font));
+        docx = docx.add_style(style);
+    }
     if doc.options.include_toc {
         docx = docx.add_paragraph(
             Paragraph::new().add_run(
@@ -143,14 +164,13 @@ fn append_block<S: BlockSink>(mut sink: S, block: &ExportBlock, base_font: &str)
             align,
             inlines,
         } => {
-            let size = match level {
-                1 => 36,
-                2 => 30,
-                3 => 26,
-                4 => 22,
-                _ => 20,
-            };
-            let mut p = Paragraph::new().align(map_align(*align));
+            let lvl = (*level).clamp(1, 5);
+            let size = heading_size(lvl);
+            let style_id = format!("Heading{lvl}");
+            let mut p = Paragraph::new()
+                .style(&style_id)
+                .outline_lvl(usize::from(lvl - 1))
+                .align(map_align(*align));
             for item in inlines {
                 p = add_inline(p, item, base_font, size, true, None);
             }
@@ -379,15 +399,20 @@ fn append_block<S: BlockSink>(mut sink: S, block: &ExportBlock, base_font: &str)
         }
         ExportBlock::File { name, url } => {
             let label = if name.is_empty() { url } else { name };
-            sink.push_paragraph(
-                Paragraph::new().add_run(
-                    Run::new()
-                        .add_text(format!("📎 {label}"))
-                        .size(21)
-                        .color("2563EB")
-                        .fonts(RunFonts::new().ascii(base_font)),
-                ),
-            )
+            let trimmed = url.trim();
+            let mut run = Run::new()
+                .add_text(format!("📎 {label}"))
+                .size(21)
+                .color("2563EB")
+                .fonts(RunFonts::new().ascii(base_font));
+            let p = if is_safe_link_url(trimmed) {
+                run = run.underline("single");
+                Paragraph::new()
+                    .add_hyperlink(Hyperlink::new(trimmed, HyperlinkType::External).add_run(run))
+            } else {
+                Paragraph::new().add_run(run)
+            };
+            sink.push_paragraph(p)
         }
     }
 }
@@ -409,8 +434,21 @@ fn add_inline(
                 .fonts(RunFonts::new().ascii("Courier New")),
         ),
         ExportInline::Text { text, style } => {
-            let run = build_run(text, style, base_font, size, force_bold, fallback_color);
-            if let Some(url) = &style.link {
+            let safe_url = style
+                .link
+                .as_deref()
+                .map(str::trim)
+                .filter(|url| is_safe_link_url(url));
+            let run = build_run(
+                text,
+                style,
+                base_font,
+                size,
+                force_bold,
+                fallback_color,
+                safe_url.is_some(),
+            );
+            if let Some(url) = safe_url {
                 p.add_hyperlink(Hyperlink::new(url, HyperlinkType::External).add_run(run))
             } else {
                 p.add_run(run)
@@ -426,6 +464,7 @@ fn build_run(
     size: usize,
     force_bold: bool,
     fallback_color: Option<&str>,
+    has_safe_link: bool,
 ) -> Run {
     let font = if style.code { "Courier New" } else { base_font };
     let mut run = Run::new()
@@ -438,7 +477,7 @@ fn build_run(
     if style.italic {
         run = run.italic();
     }
-    if style.underline {
+    if style.underline || has_safe_link {
         run = run.underline("single");
     }
     if style.strike {
@@ -446,7 +485,7 @@ fn build_run(
     }
     if let Some(color) = style.text_color.as_deref().or(fallback_color) {
         run = run.color(named_color_hex(color));
-    } else if style.link.is_some() {
+    } else if has_safe_link {
         run = run.color("2563EB");
     }
     if let Some(bg) = &style.bg_color {
