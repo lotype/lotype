@@ -4742,6 +4742,7 @@ dependencies = [
  "lotype-core",
  "lotype-diagram",
  "lotype-math",
+ "resvg 0.47.0",
  "serde",
  "typst",
  "typst-kit",

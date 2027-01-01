@@ -1,11 +1,13 @@
 //! DOCX backend powered by `docx-rs`, rendering directly from [`ExportDoc`].
 
+mod styles;
+
 use std::io::Cursor;
 
 use docx_rs::{
     AlignmentType, BreakType, Docx, Hyperlink, HyperlinkType, IndentLevel, Paragraph, Run,
-    RunFonts, Shading, ShdType, Style, StyleType, Table, TableBorders, TableCell, TableCellBorders,
-    TableRow, WidthType,
+    RunFonts, Shading, ShdType, Table, TableBorders, TableCell, TableCellBorders, TableRow,
+    WidthType,
 };
 use lotype_core::Align;
 
@@ -14,16 +16,6 @@ use crate::ir::{
     is_safe_link_url, margins_mm, named_bg_hex, named_color_hex, page_size_mm,
 };
 use crate::{ExportError, Result};
-
-fn heading_size(level: u8) -> usize {
-    match level.clamp(1, 5) {
-        1 => 40,
-        2 => 32,
-        3 => 28,
-        4 => 24,
-        _ => 22,
-    }
-}
 
 /// Exports `doc` to `.docx` bytes.
 pub fn export_docx(doc: &ExportDoc) -> Result<Vec<u8>> {
@@ -40,62 +32,28 @@ pub fn export_docx(doc: &ExportDoc) -> Result<Vec<u8>> {
         );
 
     let base_font = font_family(doc.options.font);
-    for level in 1u8..=5 {
-        let style = Style::new(format!("Heading{level}"), StyleType::Paragraph)
-            .name(format!("heading {level}"))
-            .based_on("Normal")
-            .next("Normal")
-            .outline_lvl(usize::from(level - 1))
-            .size(heading_size(level))
-            .bold()
-            .fonts(RunFonts::new().ascii(base_font));
-        docx = docx.add_style(style);
-    }
+    docx = styles::register_styles(docx, base_font);
     if doc.options.include_toc {
-        docx = docx.add_paragraph(
-            Paragraph::new().add_run(
-                Run::new()
-                    .add_text("Table of Contents")
-                    .bold()
-                    .size(28)
-                    .fonts(RunFonts::new().ascii(base_font)),
-            ),
-        );
-        for section in &doc.sections {
-            for block in &section.blocks {
-                if let ExportBlock::Heading { level, inlines, .. } = block {
-                    let label = inlines_plain(inlines);
-                    let indent = i32::from((*level).clamp(1, 5) - 1) * 240;
-                    docx = docx.add_paragraph(
-                        Paragraph::new()
-                            .indent(Some(indent), None, None, None)
-                            .add_run(
-                                Run::new()
-                                    .add_text(label)
-                                    .size(20)
-                                    .fonts(RunFonts::new().ascii(base_font)),
-                            ),
-                    );
-                }
-            }
-        }
-        docx = docx.add_paragraph(Paragraph::new().add_run(Run::new().add_break(BreakType::Page)));
+        docx = styles::add_toc(docx, doc, base_font);
     }
 
+    let mut next_bookmark = 1usize;
     for (idx, section) in doc.sections.iter().enumerate() {
         if idx > 0 {
             docx =
                 docx.add_paragraph(Paragraph::new().add_run(Run::new().add_break(BreakType::Page)));
         }
         if doc.options.include_title {
-            let mut p = Paragraph::new().add_run(
-                Run::new()
-                    .add_text(&section.title)
-                    .bold()
-                    .size(44)
-                    .fonts(RunFonts::new().ascii(base_font)),
-            );
-            p = p.align(AlignmentType::Left);
+            let p = Paragraph::new()
+                .style("Title")
+                .align(AlignmentType::Left)
+                .add_run(
+                    Run::new()
+                        .add_text(&section.title)
+                        .bold()
+                        .size(44)
+                        .fonts(RunFonts::new().ascii(base_font)),
+                );
             docx = docx.add_paragraph(p);
         }
         if doc.options.include_properties
@@ -121,7 +79,7 @@ pub fn export_docx(doc: &ExportDoc) -> Result<Vec<u8>> {
             }
         }
         for block in &section.blocks {
-            docx = append_block(docx, block, base_font);
+            docx = append_block(docx, block, base_font, Some(&mut next_bookmark));
         }
     }
 
@@ -157,7 +115,12 @@ impl BlockSink for TableCell {
     }
 }
 
-fn append_block<S: BlockSink>(mut sink: S, block: &ExportBlock, base_font: &str) -> S {
+fn append_block<S: BlockSink>(
+    mut sink: S,
+    block: &ExportBlock,
+    base_font: &str,
+    bookmark_id: Option<&mut usize>,
+) -> S {
     match block {
         ExportBlock::Heading {
             level,
@@ -165,14 +128,25 @@ fn append_block<S: BlockSink>(mut sink: S, block: &ExportBlock, base_font: &str)
             inlines,
         } => {
             let lvl = (*level).clamp(1, 5);
-            let size = heading_size(lvl);
+            let size = styles::heading_size(lvl);
             let style_id = format!("Heading{lvl}");
             let mut p = Paragraph::new()
                 .style(&style_id)
                 .outline_lvl(usize::from(lvl - 1))
                 .align(map_align(*align));
+            let bm = bookmark_id.map(|counter| {
+                let id = *counter;
+                *counter += 1;
+                id
+            });
+            if let Some(id) = bm {
+                p = p.add_bookmark_start(id, format!("_Toc{id}"));
+            }
             for item in inlines {
                 p = add_inline(p, item, base_font, size, true, None);
+            }
+            if let Some(id) = bm {
+                p = p.add_bookmark_end(id);
             }
             sink.push_paragraph(p)
         }
@@ -253,7 +227,7 @@ fn append_block<S: BlockSink>(mut sink: S, block: &ExportBlock, base_font: &str)
                     ),
                 );
             for child in children {
-                cell = append_block(cell, child, base_font);
+                cell = append_block(cell, child, base_font, None);
             }
             let table = Table::new(vec![TableRow::new(vec![cell])])
                 .set_borders(TableBorders::new())
@@ -287,7 +261,18 @@ fn append_block<S: BlockSink>(mut sink: S, block: &ExportBlock, base_font: &str)
             let table = Table::new(vec![TableRow::new(vec![cell])]).width(9000, WidthType::Dxa);
             sink.push_table(table)
         }
-        ExportBlock::Math { tex, .. } => {
+        ExportBlock::Math { tex, svg } => {
+            if let Some((png, w, h)) = svg
+                .as_deref()
+                .and_then(|s| crate::svg::rasterize_display(s, 460.0, 260.0))
+            {
+                let pic = docx_rs::Pic::new_with_dimensions(png, w, h);
+                return sink.push_paragraph(
+                    Paragraph::new()
+                        .align(AlignmentType::Center)
+                        .add_run(Run::new().add_image(pic)),
+                );
+            }
             let mut p = Paragraph::new().align(AlignmentType::Center).add_run(
                 Run::new()
                     .add_text(format!("$$ {tex} $$"))
@@ -299,7 +284,18 @@ fn append_block<S: BlockSink>(mut sink: S, block: &ExportBlock, base_font: &str)
                 .shading(Shading::new().shd_type(ShdType::Clear).fill("F9FAFB"));
             sink.push_paragraph(p)
         }
-        ExportBlock::Diagram { source, .. } => {
+        ExportBlock::Diagram { source, svg } => {
+            if let Some((png, w, h)) = svg
+                .as_deref()
+                .and_then(|s| crate::svg::rasterize_display(s, 460.0, 520.0))
+            {
+                let pic = docx_rs::Pic::new_with_dimensions(png, w, h);
+                return sink.push_paragraph(
+                    Paragraph::new()
+                        .align(AlignmentType::Center)
+                        .add_run(Run::new().add_image(pic)),
+                );
+            }
             let mut cell = TableCell::new()
                 .shading(Shading::new().shd_type(ShdType::Clear).fill("F3F4F6"))
                 .add_paragraph(
@@ -427,12 +423,21 @@ fn add_inline(
 ) -> Paragraph {
     match item {
         ExportInline::LineBreak => p.add_run(Run::new().add_break(BreakType::TextWrapping)),
-        ExportInline::Math { tex, .. } => p.add_run(
-            Run::new()
-                .add_text(format!("${tex}$"))
-                .size(size)
-                .fonts(RunFonts::new().ascii("Courier New")),
-        ),
+        ExportInline::Math { tex, svg } => {
+            if let Some((png, w, h)) = svg
+                .as_deref()
+                .and_then(|s| crate::svg::rasterize_inline(s, 13.0))
+            {
+                let pic = docx_rs::Pic::new_with_dimensions(png, w, h);
+                return p.add_run(Run::new().add_image(pic));
+            }
+            p.add_run(
+                Run::new()
+                    .add_text(format!("${tex}$"))
+                    .size(size)
+                    .fonts(RunFonts::new().ascii("Courier New")),
+            )
+        }
         ExportInline::Text { text, style } => {
             let safe_url = style
                 .link
@@ -506,18 +511,6 @@ fn map_align(align: Align) -> AlignmentType {
         Align::Center => AlignmentType::Center,
         Align::Right => AlignmentType::Right,
     }
-}
-
-fn inlines_plain(inlines: &[ExportInline]) -> String {
-    let mut out = String::new();
-    for item in inlines {
-        match item {
-            ExportInline::Text { text, .. } => out.push_str(text),
-            ExportInline::Math { tex, .. } => out.push_str(tex),
-            ExportInline::LineBreak => out.push(' '),
-        }
-    }
-    out
 }
 
 fn decode_docx_pic(data: &[u8]) -> Option<docx_rs::Pic> {

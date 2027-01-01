@@ -8,6 +8,7 @@ mod docx;
 pub mod ir;
 #[cfg(feature = "pdf")]
 mod pdf;
+mod svg;
 
 use std::fmt;
 

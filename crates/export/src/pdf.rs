@@ -152,7 +152,7 @@ fn render_typst(doc: &ExportDoc, assets: &mut HashMap<String, Vec<u8>>) -> Strin
         }
         if doc.options.include_title {
             out.push_str(&format!(
-                "#text(size: 20pt, weight: \"bold\")[{}]\n#v(0.3em)\n",
+                "#heading(level: 1, outlined: true)[#text(size: 20pt)[{}]]\n#v(0.3em)\n",
                 escape_typst(&section.title)
             ));
         }
