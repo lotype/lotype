@@ -12,7 +12,8 @@ use crate::selected::TextSelection;
 const REPLACE_SELECTED: &str = "replace_selected_text";
 
 /// An edit a model made.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Op {
     /// New blocks next to one that is there.
     Add {

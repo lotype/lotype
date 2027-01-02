@@ -8,6 +8,7 @@ fn marked(old: &str, new: &str) -> String {
             Diff::Kept(range) => out.push_str(&new[range]),
             Diff::Added(range) => out.push_str(&format!("{{+{}+}}", &new[range])),
             Diff::Removed(range) => out.push_str(&format!("[-{}-]", &old[range])),
+            other => panic!("unexpected diff variant: {other:?}"),
         }
     }
     out

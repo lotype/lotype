@@ -13,7 +13,8 @@ mod original;
 mod request;
 
 /// Where a session is.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum AiState {
     /// Waiting for the user to ask, with nothing to review.
     UserInput,
@@ -32,6 +33,7 @@ pub enum AiState {
 
 /// Why a session did not do what it was asked.
 #[derive(Debug)]
+#[non_exhaustive]
 pub enum AiError {
     /// The session is not where that can be done: see [`AiState`].
     State,
@@ -65,6 +67,7 @@ impl From<lotype_core::Error> for AiError {
 
 /// A block a session's edits changed, for the user to look at.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Change {
     /// A block of the copy that the document has not.
     Added(BlockId),
@@ -76,6 +79,7 @@ pub enum Change {
 
 /// What accepting a session's edits did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Accepted {
     /// The edits made in the document.
     pub applied: usize,

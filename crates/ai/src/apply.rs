@@ -9,6 +9,7 @@ use crate::Op;
 
 /// Where the model last made an edit in the preview.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum EditLocation {
     /// A block the model added or updated.
     Block(BlockId),

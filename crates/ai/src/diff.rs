@@ -5,6 +5,7 @@ use std::ops::Range;
 
 /// A stretch of a changed text.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Diff {
     /// In both texts: where it is in the new one.
     Kept(Range<usize>),

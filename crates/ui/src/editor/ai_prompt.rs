@@ -179,9 +179,13 @@ impl EditorView {
             .changes
             .iter()
             .filter_map(|change| {
-                let (Change::Added(block) | Change::Updated(block) | Change::Removed(block)) =
-                    change;
-                self.visible_cursor_row(*block, rows)
+                let block = match change {
+                    Change::Added(block) | Change::Updated(block) | Change::Removed(block) => {
+                        *block
+                    }
+                    _ => return None,
+                };
+                self.visible_cursor_row(block, rows)
             })
             .collect();
         if let Some(EditLocation::Block(block)) = self.ai_cursor_row(rows) {

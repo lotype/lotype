@@ -1,5 +1,5 @@
 use lotype_ai::test_support::tool_call;
-use lotype_ai::{Accepted, AiSession, AiState, Change, LlmEvent};
+use lotype_ai::{AiSession, AiState, Change, LlmEvent};
 use lotype_core::test_support::editor;
 use lotype_core::{BlockId, Document, Editor, Pos, b, blocks, i, p};
 use serde_json::{Value, json};
@@ -98,13 +98,8 @@ fn selection_refuses_block_edits_and_offsets_and_preserves_rich_neighbors() {
         "Déjà spelling café"
     );
     assert_eq!(live.document().text(target).unwrap(), "Déjà speling café");
-    assert_eq!(
-        writing.accept(&mut live).unwrap(),
-        Accepted {
-            applied: 1,
-            skipped: 0
-        }
-    );
+    let accepted = writing.accept(&mut live).unwrap();
+    assert_eq!((accepted.applied, accepted.skipped), (1, 0));
     assert_eq!(protected(live.document()), before);
     assert_eq!(live.document().attrs(target).unwrap(), attrs);
     assert_eq!(live.document().text(target).unwrap(), "Déjà spelling café");
@@ -131,13 +126,8 @@ fn a_cross_block_selection_never_replaces_the_outer_edges_or_merges_blocks() {
     assert!(prompt.contains(&format!(r#"{{"id":"{last}","text":""}}"#)));
     replace(&mut writing, "again", last, "new second");
     writing.feed(LlmEvent::Done).unwrap();
-    assert_eq!(
-        writing.accept(&mut live).unwrap(),
-        Accepted {
-            applied: 3,
-            skipped: 0
-        }
-    );
+    let accepted = writing.accept(&mut live).unwrap();
+    assert_eq!((accepted.applied, accepted.skipped), (3, 0));
     assert_eq!(live.document().text(first).unwrap(), "Keep new first");
     assert_eq!(live.document().text(last).unwrap(), "new second here");
     assert_eq!(live.document().blocks(), [first, last]);
@@ -173,13 +163,8 @@ fn retry_restores_the_range_before_a_failed_request() {
     replace(&mut writing, "retry", block, "fix");
     writing.feed(LlmEvent::Done).unwrap();
     assert_eq!(writing.state(), &AiState::Reviewing);
-    assert_eq!(
-        writing.accept(&mut live).unwrap(),
-        Accepted {
-            applied: 1,
-            skipped: 0
-        }
-    );
+    let accepted = writing.accept(&mut live).unwrap();
+    assert_eq!((accepted.applied, accepted.skipped), (1, 0));
     assert_eq!(live.document().text(block).unwrap(), "Keep fix here");
 }
 
@@ -197,13 +182,8 @@ fn accept_skips_a_replacement_if_a_peer_shifted_its_range() {
     peer.insert_text(block, 0, "Peer: ").unwrap();
     live.import(&peer.export_updates(&version).unwrap())
         .unwrap();
-    assert_eq!(
-        writing.accept(&mut live).unwrap(),
-        Accepted {
-            applied: 0,
-            skipped: 1
-        }
-    );
+    let accepted = writing.accept(&mut live).unwrap();
+    assert_eq!((accepted.applied, accepted.skipped), (0, 1));
     assert_eq!(
         live.document().text(block).unwrap(),
         "Peer: Keep speling here"
@@ -261,12 +241,7 @@ fn selection_replace_filters_foreign_peer_marks() {
     replace(&mut writing, "fix", block, "spelling");
     writing.feed(LlmEvent::Done).unwrap();
     assert_eq!(writing.document().text(block).unwrap(), "spelling");
-    assert_eq!(
-        writing.accept(&mut live).unwrap(),
-        Accepted {
-            applied: 1,
-            skipped: 0
-        }
-    );
+    let accepted = writing.accept(&mut live).unwrap();
+    assert_eq!((accepted.applied, accepted.skipped), (1, 0));
     assert_eq!(live.document().text(block).unwrap(), "spelling");
 }
