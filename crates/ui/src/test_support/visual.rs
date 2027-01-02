@@ -13,7 +13,7 @@ use image::RgbaImage;
 use crate::EditorView;
 
 use super::compare::{
-    CompareConfig, CompareReport, UPDATE_VISUALS_ENV, assert_visual, check_visual,
+    CompareConfig, CompareReport, UPDATE_VISUALS_ENV, assert_visual, check_visual, env_flag,
 };
 
 /// Environment variable that runs `harness = false` visual suites without `--ignored`.
@@ -39,8 +39,8 @@ pub fn run_visual_suite(cases: &[VisualCase]) {
     let run_ignored = args
         .iter()
         .any(|arg| arg == "--ignored" || arg == "--include-ignored")
-        || env_truthy(RUN_VISUALS_ENV)
-        || env_truthy(UPDATE_VISUALS_ENV);
+        || env_flag(RUN_VISUALS_ENV)
+        || env_flag(UPDATE_VISUALS_ENV);
     let filters = parse_filters(&args);
 
     let selected: Vec<&VisualCase> = cases
@@ -104,17 +104,6 @@ pub fn run_visual_suite(cases: &[VisualCase]) {
     }
 
     println!("\ntest result: ok. {passed} passed; 0 failed; 0 ignored\n");
-}
-
-fn env_truthy(name: &str) -> bool {
-    std::env::var(name)
-        .map(|value| {
-            matches!(
-                value.trim().to_ascii_lowercase().as_str(),
-                "1" | "true" | "yes"
-            )
-        })
-        .unwrap_or(false)
 }
 
 /// Extracts positional test-name substring filters from `args`, skipping the

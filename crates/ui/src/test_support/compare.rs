@@ -270,7 +270,7 @@ fn save_png(path: &Path, img: &RgbaImage) -> Result<(), String> {
         .map_err(|err| format!("failed to save {}: {err}", path.display()))
 }
 
-fn env_flag(name: &str) -> bool {
+pub(super) fn env_flag(name: &str) -> bool {
     std::env::var(name)
         .map(|value| {
             matches!(
