@@ -48,7 +48,14 @@ impl fmt::Display for AiError {
     }
 }
 
-impl std::error::Error for AiError {}
+impl std::error::Error for AiError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::State => None,
+            Self::Document(error) => Some(error),
+        }
+    }
+}
 
 impl From<lotype_core::Error> for AiError {
     fn from(error: lotype_core::Error) -> Self {
