@@ -268,7 +268,7 @@ fn image_preview(source: Option<MediaSource>, cx: &App) -> Div {
     div().w_full().flex().items_start().child(preview)
 }
 
-fn web_address(address: &str) -> bool {
+pub(super) fn web_address(address: &str) -> bool {
     let Some((scheme, authority)) = address.split_once("://") else {
         return false;
     };
