@@ -257,16 +257,13 @@ fn inline_error_directive_deduplicates_overlapping_analyzer_diagnostic() {
     let mut parsed = parse_code_annotations(code, None, true);
     assert_eq!(parsed.diagnostics.len(), 1);
 
-    let req = lotype_code::AnalysisRequest {
-        language: Some("ts".into()),
-        title: None,
-        code: code.to_owned(),
-        queries: parsed.query_sites(),
-        completions: parsed.completion_sites(),
-        files: parsed.files.clone(),
-        no_errors: parsed.no_errors,
-        expected_errors: parsed.expected_errors.clone(),
-    };
+    let mut req = lotype_code::AnalysisRequest::new(code);
+    req.language = Some("ts".into());
+    req.queries = parsed.query_sites();
+    req.completions = parsed.completion_sites();
+    req.files = parsed.files.clone();
+    req.no_errors = parsed.no_errors;
+    req.expected_errors = parsed.expected_errors.clone();
     let analysis = lotype_code::BuiltInAnalyzer::analyze_sync(&req);
     assert!(
         !analysis.diagnostics.is_empty(),
@@ -306,16 +303,13 @@ fn crlf_input_preserves_queries_completions_virtual_files_and_clean_copy() {
     assert!(!code[parsed.files[0].range.clone()].starts_with('\n'));
     assert!(!code[parsed.files[0].range.clone()].ends_with('\r'));
 
-    let req = lotype_code::AnalysisRequest {
-        language: Some("ts".into()),
-        title: None,
-        code: code.to_owned(),
-        queries: parsed.query_sites(),
-        completions: parsed.completion_sites(),
-        files: parsed.files.clone(),
-        no_errors: parsed.no_errors,
-        expected_errors: parsed.expected_errors.clone(),
-    };
+    let mut req = lotype_code::AnalysisRequest::new(code);
+    req.language = Some("ts".into());
+    req.queries = parsed.query_sites();
+    req.completions = parsed.completion_sites();
+    req.files = parsed.files.clone();
+    req.no_errors = parsed.no_errors;
+    req.expected_errors = parsed.expected_errors.clone();
     parsed.merge_analysis(&lotype_code::BuiltInAnalyzer::analyze_sync(&req));
     assert_eq!(parsed.completions[0].items[0].label, "toFixed");
 
@@ -335,16 +329,8 @@ function apply(fn: (x: number) => number, value: number): number {
 }
 const mapper: (x: number) => number = (x) => x;
 const bad: number = \"oops\"; // ignore \"oops\"";
-    let ts_req = lotype_code::AnalysisRequest {
-        language: Some("ts".into()),
-        title: None,
-        code: ts_code.to_owned(),
-        queries: Vec::new(),
-        completions: Vec::new(),
-        files: Vec::new(),
-        no_errors: false,
-        expected_errors: Vec::new(),
-    };
+    let mut ts_req = lotype_code::AnalysisRequest::new(ts_code);
+    ts_req.language = Some("ts".into());
     let ts_out = lotype_code::BuiltInAnalyzer::analyze_sync(&ts_req);
     fn hover_sig<'a>(out: &'a CodeAnalysis, sym: &str) -> Option<&'a str> {
         out.hovers
@@ -382,16 +368,8 @@ fn greet<'a>(name: &'a str, count: usize) -> &'static str {
     let out: &'static str = name;
     out
 }";
-    let rs_req = lotype_code::AnalysisRequest {
-        language: Some("rust".into()),
-        title: None,
-        code: rs_code.to_owned(),
-        queries: Vec::new(),
-        completions: Vec::new(),
-        files: Vec::new(),
-        no_errors: false,
-        expected_errors: Vec::new(),
-    };
+    let mut rs_req = lotype_code::AnalysisRequest::new(rs_code);
+    rs_req.language = Some("rust".into());
     let rs_out = lotype_code::BuiltInAnalyzer::analyze_sync(&rs_req);
     assert_eq!(
         hover_sig(&rs_out, "greet"),

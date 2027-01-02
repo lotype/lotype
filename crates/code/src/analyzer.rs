@@ -6,6 +6,7 @@ use std::pin::Pin;
 
 /// Diagnostic severity for inline squiggles and Twoslash banners.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum Severity {
     /// Compiler or type error.
     Error,
@@ -19,6 +20,7 @@ pub enum Severity {
 
 /// Symbol category for an entry in a Twoslash `^|` autocomplete dropdown.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum CompletionKind {
     /// Function or method (`fn` / `method`).
     Function,
@@ -83,7 +85,8 @@ pub struct VirtualFile {
 }
 
 /// Input sent to a [`CodeAnalyzer`] when inspecting a Twoslash block.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct AnalysisRequest {
     /// Canonical or raw language identifier, if set on the block.
     pub language: Option<String>,
@@ -101,6 +104,16 @@ pub struct AnalysisRequest {
     pub no_errors: bool,
     /// Expected compiler error codes declared via `// @errors: ...`.
     pub expected_errors: Vec<String>,
+}
+
+impl AnalysisRequest {
+    /// Builds a minimal request for `code` with default optional fields.
+    pub fn new(code: impl Into<String>) -> Self {
+        Self {
+            code: code.into(),
+            ..Self::default()
+        }
+    }
 }
 
 /// Hover signature and documentation attached to a byte range in the code block.

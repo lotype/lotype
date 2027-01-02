@@ -36,6 +36,7 @@ pub use view::{CodeBlocks, install};
 
 /// Resolved metadata and parsed annotations for a `code_block` in a [`Document`].
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct CodeBlockMeta {
     /// Raw language attribute, if set.
     pub language: Option<String>,
