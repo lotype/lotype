@@ -19,6 +19,13 @@ fn a_click_on_an_alerts_title_picks_its_kind(cx: &mut TestAppContext) {
     let title = ed.cx.debug_bounds("alert-kind").unwrap().center();
     ed.cx.simulate_click(title, Modifiers::none());
     ed.settle();
+    assert!(ed.cx.debug_bounds("alert-kind-warning").is_some());
+    // Clicking the open title again closes the menu.
+    ed.cx.simulate_click(title, Modifiers::none());
+    ed.settle();
+    assert!(ed.cx.debug_bounds("alert-kind-warning").is_none());
+    ed.cx.simulate_click(title, Modifiers::none());
+    ed.settle();
     let warning = ed.cx.debug_bounds("alert-kind-warning").unwrap().center();
     ed.cx.simulate_click(warning, Modifiers::none());
     ed.settle();

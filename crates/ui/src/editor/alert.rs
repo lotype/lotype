@@ -113,7 +113,7 @@ impl EditorView {
         let color = look.color.of(cx.theme().mode.is_dark());
         let toggle = cx.listener(move |view: &mut Self, _: &MouseDownEvent, _, cx| {
             cx.stop_propagation();
-            view.alert_menu = Some(block);
+            view.alert_menu = (view.alert_menu != Some(block)).then_some(block);
             cx.notify();
         });
         let title = h_flex()
