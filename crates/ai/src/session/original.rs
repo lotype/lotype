@@ -10,9 +10,9 @@ use crate::Op;
 
 fn target_block(op: &Op) -> Option<BlockId> {
     match op {
-        Op::Update { block, .. }
-        | Op::ReplaceSelectedText { block, .. }
-        | Op::Delete { block } => Some(*block),
+        Op::Update { block, .. } | Op::ReplaceSelectedText { block, .. } | Op::Delete { block } => {
+            Some(*block)
+        }
         Op::Add { .. } => None,
     }
 }

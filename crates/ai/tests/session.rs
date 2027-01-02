@@ -1,7 +1,5 @@
 use lotype_ai::test_support::{MockProvider, tool_call};
-use lotype_ai::{
-    Accepted, AiError, AiSession, AiState, Change, EditLocation, LlmError, LlmEvent, Op, Role,
-};
+use lotype_ai::{AiError, AiSession, AiState, Change, EditLocation, LlmError, LlmEvent, Op, Role};
 use lotype_core::test_support::{editor, outline};
 use lotype_core::{BlockId, Document, Editor, Pos, Selection, blocks, p};
 use serde_json::json;
@@ -167,13 +165,7 @@ fn a_model_edits_the_copy_and_accepting_makes_it_the_document() {
     assert_eq!(changes[4], Change::Removed(three));
 
     let accepted = session.accept(&mut main).unwrap();
-    assert_eq!(
-        accepted,
-        Accepted {
-            applied: 3,
-            skipped: 0
-        }
-    );
+    assert_eq!((accepted.applied, accepted.skipped), (3, 0));
     assert_eq!(session.state(), &AiState::Closed);
     assert_eq!(shown(main.document()), copy);
     // The block that was updated is the block it was.
@@ -455,13 +447,7 @@ fn accepting_keeps_what_others_did_meanwhile_and_leaves_out_what_they_touched() 
     .unwrap();
 
     let accepted = session.accept(&mut main).unwrap();
-    assert_eq!(
-        accepted,
-        Accepted {
-            applied: 1,
-            skipped: 3
-        }
-    );
+    assert_eq!((accepted.applied, accepted.skipped), (1, 3));
     assert_eq!(
         shown(main.document()),
         "paragraph \"theirs\"\nparagraph \"ONE\"\nparagraph \"two (edited)\"\nparagraph \"four more\"\n"
@@ -506,13 +492,8 @@ fn a_later_turn_changes_what_an_earlier_one_made() {
     );
     session.feed(LlmEvent::Done).unwrap();
 
-    assert_eq!(
-        session.accept(&mut main).unwrap(),
-        Accepted {
-            applied: 3,
-            skipped: 0
-        }
-    );
+    let accepted = session.accept(&mut main).unwrap();
+    assert_eq!((accepted.applied, accepted.skipped), (3, 0));
     assert_eq!(shown(main.document()), shown(session.document()));
     assert!(shown(main.document()).contains("  check_list_item checked=true \"inside\"\n"));
     main.undo().unwrap();

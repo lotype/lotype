@@ -45,6 +45,7 @@ impl EditorView {
             EditLocation::Block(block) => (block, false),
             EditLocation::Removal(Some(block)) => (block, true),
             EditLocation::Removal(None) => return Some(location),
+            _ => return None,
         };
         let block = self.visible_cursor_row(block, rows)?;
         Some(if removal {
@@ -414,7 +415,7 @@ pub(super) fn marks(view: Entity<EditorView>) -> impl IntoElement {
             let (block, color) = match change {
                 Change::Added(block) => (*block, added),
                 Change::Updated(block) => (*block, updated),
-                Change::Removed(_) => continue,
+                _ => continue,
             };
             // Where the words that changed are marked, the block is not.
             if editor.ai.diffed.contains(&block) {

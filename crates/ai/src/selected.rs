@@ -134,9 +134,9 @@ pub(crate) fn replace(
         .unwrap_or_default();
     let schema = doc.schema();
     marks.retain(|name, value| {
-        schema
-            .mark_spec(name)
-            .is_some_and(|spec| !spec.requires_value() || !matches!(value, lotype_core::Value::Bool(_)))
+        schema.mark_spec(name).is_some_and(|spec| {
+            !spec.requires_value() || !matches!(value, lotype_core::Value::Bool(_))
+        })
     });
     doc.delete_text(block, from..to)?;
     if !insert.is_empty() {

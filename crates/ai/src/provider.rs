@@ -17,6 +17,7 @@ pub trait LlmProvider: Send + Sync {
 
 /// A part of a model's answer.
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub enum LlmEvent {
     /// More of what it says to the user.
     TextDelta(String),
@@ -36,7 +37,7 @@ pub enum LlmEvent {
 }
 
 /// What went wrong with a request, in the provider's words.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LlmError(pub String);
 
 impl fmt::Display for LlmError {
@@ -59,7 +60,7 @@ pub struct LlmRequest {
 }
 
 /// Something said in a chat.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Message {
     /// Who said it.
     pub role: Role,

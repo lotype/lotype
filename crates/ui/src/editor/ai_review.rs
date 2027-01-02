@@ -152,6 +152,7 @@ impl EditorView {
                 Diff::Kept(range) => (&is[..], range, None),
                 Diff::Added(range) => (&is[..], range, Some(Mark::Added)),
                 Diff::Removed(range) => (was, range, Some(Mark::Removed)),
+                _ => continue,
             };
             marks.extend(mark.map(|mark| (at..at + range.len(), mark)));
             at += range.len();
@@ -205,6 +206,7 @@ pub(super) fn map_reviewed_offset(old: &str, new: &str, offset: usize) -> usize 
                 new_at += len;
                 shown_at += len;
             }
+            _ => {}
         }
     }
     shown_at

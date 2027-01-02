@@ -58,13 +58,8 @@ fn deleting_a_parent_skips_a_changed_subtree_but_keeps_unrelated_ai_edits() {
             .unwrap();
         peer.insert_text(added, 0, "new child").unwrap();
     });
-    assert_eq!(
-        accept(&mut session, &mut main),
-        Accepted {
-            applied: 1,
-            skipped: 1
-        }
-    );
+    let accepted = accept(&mut session, &mut main);
+    assert_eq!((accepted.applied, accepted.skipped), (1, 1));
     let doc = main.document();
     let children = doc.children(Some(parent)).unwrap();
     assert_eq!(children.len(), 2);
@@ -88,13 +83,8 @@ fn accepting_delete_matches_children_made_by_an_earlier_ai_call() {
         json!({"referenceId": child.to_string(), "position": "after", "blocks": ["new child"]}),
     );
     call(&mut session, "delete", json!({"id": parent.to_string()}));
-    assert_eq!(
-        accept(&mut session, &mut main),
-        Accepted {
-            applied: 2,
-            skipped: 0
-        }
-    );
+    let accepted = accept(&mut session, &mut main);
+    assert_eq!((accepted.applied, accepted.skipped), (2, 0));
     assert_eq!(main.document().blocks(), [other]);
 }
 
@@ -107,13 +97,8 @@ fn editing_only_a_descendants_rich_content_conflicts_with_delete() {
     peer_edits(&mut main, |peer| {
         peer.mark(child, 0..5, mark::UNDERLINE, true).unwrap();
     });
-    assert_eq!(
-        accept(&mut session, &mut main),
-        Accepted {
-            applied: 0,
-            skipped: 1
-        }
-    );
+    let accepted = accept(&mut session, &mut main);
+    assert_eq!((accepted.applied, accepted.skipped), (0, 1));
     assert_eq!(main.document().children(Some(parent)).unwrap(), [child]);
 }
 
@@ -153,13 +138,8 @@ fn moving_a_block_during_review_cannot_turn_accept_into_a_nested_promotion() {
         peer.move_block(target, Some(section), 0).unwrap();
         peer.move_block(other, Some(section), 1).unwrap();
     });
-    assert_eq!(
-        accept(&mut session, &mut main),
-        Accepted {
-            applied: 0,
-            skipped: 1
-        }
-    );
+    let accepted = accept(&mut session, &mut main);
+    assert_eq!((accepted.applied, accepted.skipped), (0, 1));
     assert_eq!(
         main.document().children(Some(section)).unwrap(),
         [target, other]
@@ -189,13 +169,8 @@ fn moving_an_insertion_reference_skips_that_edit_and_its_dependents() {
     peer_edits(&mut main, |peer| {
         peer.move_block(anchor, Some(section), 0).unwrap()
     });
-    assert_eq!(
-        accept(&mut session, &mut main),
-        Accepted {
-            applied: 0,
-            skipped: 2
-        }
-    );
+    let accepted = accept(&mut session, &mut main);
+    assert_eq!((accepted.applied, accepted.skipped), (0, 2));
     assert_eq!(main.document().blocks(), [section, anchor]);
 }
 
@@ -219,13 +194,8 @@ fn replacing_a_table_keeps_rich_cell_edits_made_during_review() {
     peer_edits(&mut main, |peer| {
         peer.mark(cell, 0..4, mark::UNDERLINE, true).unwrap()
     });
-    assert_eq!(
-        accept(&mut session, &mut main),
-        Accepted {
-            applied: 0,
-            skipped: 1
-        }
-    );
+    let accepted = accept(&mut session, &mut main);
+    assert_eq!((accepted.applied, accepted.skipped), (0, 1));
     assert!(
         main.document().spans(cell).unwrap()[0]
             .marks
@@ -252,13 +222,8 @@ fn refusing_a_tool_argument_does_not_end_the_session() {
         "update",
         json!({"id": target.to_string(), "block": "new"}),
     );
-    assert_eq!(
-        accept(&mut session, &mut main),
-        Accepted {
-            applied: 1,
-            skipped: 0
-        }
-    );
+    let accepted = accept(&mut session, &mut main);
+    assert_eq!((accepted.applied, accepted.skipped), (1, 0));
     assert_eq!(session.refused(), 1);
     assert_eq!(main.document().plain_text(target).unwrap(), "new");
 }
@@ -267,7 +232,11 @@ fn refusing_a_tool_argument_does_not_end_the_session() {
 fn empty_update_on_non_text_block_reports_removed_change() {
     use lotype_ai::Change;
 
-    let mut main = editor(blocks![p!["before"], block("divider", vec![]), p!["after"]]);
+    let mut main = editor(blocks![
+        p!["before"],
+        lotype_core::test_support::block("divider", vec![]),
+        p!["after"]
+    ]);
     let [before, divider, after]: [BlockId; 3] = main.document().blocks().try_into().unwrap();
     let mut session = writing(&main);
     call(
@@ -278,13 +247,8 @@ fn empty_update_on_non_text_block_reports_removed_change() {
     session.feed(LlmEvent::Done).unwrap();
     assert_eq!(session.state(), &AiState::Reviewing);
     assert_eq!(session.changes(), [Change::Removed(divider)]);
-    assert_eq!(
-        session.accept(&mut main).unwrap(),
-        Accepted {
-            applied: 1,
-            skipped: 0
-        }
-    );
+    let accepted = session.accept(&mut main).unwrap();
+    assert_eq!((accepted.applied, accepted.skipped), (1, 0));
     assert_eq!(main.document().blocks(), [before, after]);
 }
 
@@ -309,12 +273,7 @@ fn late_tool_call_name_is_populated_from_later_delta() {
         .unwrap();
     session.feed(LlmEvent::Done).unwrap();
     assert_eq!(session.refused(), 0);
-    assert_eq!(
-        session.accept(&mut main).unwrap(),
-        Accepted {
-            applied: 1,
-            skipped: 0
-        }
-    );
+    let accepted = session.accept(&mut main).unwrap();
+    assert_eq!((accepted.applied, accepted.skipped), (1, 0));
     assert_eq!(main.document().plain_text(target).unwrap(), "new");
 }
