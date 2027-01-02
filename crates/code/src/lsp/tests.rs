@@ -63,7 +63,8 @@ fn server_request_with_colliding_id_is_replied_and_does_not_corrupt_hover() {
         no_errors: false,
         expected_errors: Vec::new(),
     };
-    let out = query_session(&mut sess, &req).expect("hover succeeds after server request");
+    let out =
+        query_session(&mut sess, &req, || false).expect("hover succeeds after server request");
     assert_eq!(out.queries, vec![(6..12, "const answer: 42".to_owned())]);
 }
 
@@ -109,7 +110,7 @@ fn lsp_analyzer_queues_many_concurrent_requests_and_recovers_dead_worker() {
         );
     }
 
-    let (dead_tx, dead_rx) = mpsc::channel();
+    let (dead_tx, dead_rx) = mpsc::sync_channel(1);
     drop(dead_rx);
     analyzer
         .workers

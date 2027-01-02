@@ -32,6 +32,7 @@ use protocol::{
 use transport::StdinWriter;
 
 const LSP_RESPONSE_TIMEOUT: Duration = Duration::from_secs(5);
+const LSP_QUEUE_CAPACITY: usize = 32;
 
 /// Command-line configuration for launching a stdio LSP server for a language.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -109,7 +110,7 @@ impl Future for ReplyFuture {
 /// Multi-language stdio LSP [`CodeAnalyzer`] with [`BuiltInAnalyzer`] fallback.
 pub struct LspAnalyzer {
     configs: HashMap<String, LspServerConfig>,
-    workers: Mutex<HashMap<String, mpsc::Sender<(AnalysisRequest, ReplySlot)>>>,
+    workers: Mutex<HashMap<String, mpsc::SyncSender<(AnalysisRequest, ReplySlot)>>>,
 }
 
 impl Default for LspAnalyzer {
@@ -152,22 +153,28 @@ impl CodeAnalyzer for LspAnalyzer {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut pending = (request, slot.clone());
         if let Some(tx) = guard.get(&canonical) {
-            match tx.send(pending) {
+            match tx.try_send(pending) {
                 Ok(()) => return Box::pin(ReplyFuture { slot }),
-                Err(mpsc::SendError(returned)) => {
+                Err(mpsc::TrySendError::Full((req, _))) => {
+                    return BuiltInAnalyzer.analyze(req);
+                }
+                Err(mpsc::TrySendError::Disconnected(returned)) => {
                     pending = returned;
                     guard.remove(&canonical);
                 }
             }
         }
-        let (tx, rx) = mpsc::channel::<(AnalysisRequest, ReplySlot)>();
+        let (tx, rx) = mpsc::sync_channel::<(AnalysisRequest, ReplySlot)>(LSP_QUEUE_CAPACITY);
         std::thread::spawn(move || run_lsp_worker(config, rx));
         guard.insert(canonical.clone(), tx.clone());
-        if let Err(mpsc::SendError((req, _))) = tx.send(pending) {
-            guard.remove(&canonical);
-            return BuiltInAnalyzer.analyze(req);
+        match tx.try_send(pending) {
+            Ok(()) => Box::pin(ReplyFuture { slot }),
+            Err(mpsc::TrySendError::Full((req, _))) => BuiltInAnalyzer.analyze(req),
+            Err(mpsc::TrySendError::Disconnected((req, _))) => {
+                guard.remove(&canonical);
+                BuiltInAnalyzer.analyze(req)
+            }
         }
-        Box::pin(ReplyFuture { slot })
     }
 }
 
@@ -193,11 +200,22 @@ impl Drop for LspSession {
 fn run_lsp_worker(config: LspServerConfig, rx: mpsc::Receiver<(AnalysisRequest, ReplySlot)>) {
     let mut session: Option<LspSession> = None;
     while let Ok((request, slot)) = rx.recv() {
+        if Arc::strong_count(&slot) == 1 {
+            continue;
+        }
         let mut analysis = BuiltInAnalyzer::analyze_sync(&request);
         if session.is_none() {
             session = start_session(&config).ok();
         }
-        let lsp_result = session.as_mut().map(|sess| query_session(sess, &request));
+        let lsp_result = session
+            .as_mut()
+            .map(|sess| query_session(sess, &request, || Arc::strong_count(&slot) == 1));
+        if Arc::strong_count(&slot) == 1 {
+            if matches!(lsp_result, Some(Err(_))) {
+                session = None;
+            }
+            continue;
+        }
         if let Some(Ok(lsp_out)) = lsp_result.as_ref() {
             merge_lsp_analysis(&mut analysis, lsp_out);
         } else if lsp_result.is_some() {
@@ -306,7 +324,11 @@ fn start_session(config: &LspServerConfig) -> Result<LspSession, String> {
     Ok(sess)
 }
 
-fn query_session(sess: &mut LspSession, req: &AnalysisRequest) -> Result<CodeAnalysis, String> {
+fn query_session(
+    sess: &mut LspSession,
+    req: &AnalysisRequest,
+    cancelled: impl Fn() -> bool,
+) -> Result<CodeAnalysis, String> {
     let ext = sanitize_path_token(&sess.config.extension, "txt");
     let filename = format!("snippet.{ext}");
     let path = sess.workspace.join(&filename);
@@ -338,6 +360,9 @@ fn query_session(sess: &mut LspSession, req: &AnalysisRequest) -> Result<CodeAna
 
     let mut out = CodeAnalysis::default();
     for query in &req.queries {
+        if cancelled() {
+            return Ok(out);
+        }
         let resp = sess.request(
             "textDocument/hover",
             json!({
@@ -357,6 +382,9 @@ fn query_session(sess: &mut LspSession, req: &AnalysisRequest) -> Result<CodeAna
     }
 
     for comp in &req.completions {
+        if cancelled() {
+            return Ok(out);
+        }
         let resp = sess.request(
             "textDocument/completion",
             json!({
