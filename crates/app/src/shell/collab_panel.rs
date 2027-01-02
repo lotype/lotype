@@ -19,6 +19,7 @@ pub(crate) fn status_color(status: &SyncStatus, cx: &Context<AppWindow>) -> gpui
             cx.theme().danger
         }
         SyncStatus::Disconnected => cx.theme().muted_foreground,
+        _ => cx.theme().muted_foreground,
     }
 }
 

@@ -104,6 +104,7 @@ impl TestClient {
                 self.manifests.push(manifest.clone());
             }
             ClientEvent::Error(err) => panic!("unexpected client error: {err}"),
+            _ => {}
         }
         evt
     }
@@ -410,11 +411,9 @@ async fn oversized_update_triggers_error_and_reconnect_without_remote_update() {
         .await;
     assert!(writer.handle.send(ClientCommand::Update(update)));
 
-    let cfg = ClientConfig {
-        max_update_bytes: 16,
-        ..ClientConfig::new(url, "reader")
-            .with_backoff(Duration::from_millis(20), Duration::from_millis(200))
-    };
+    let cfg = ClientConfig::new(url, "reader")
+        .with_max_update_bytes(16)
+        .with_backoff(Duration::from_millis(20), Duration::from_millis(200));
     let mut reader = connect(cfg);
 
     let mut saw_error = false;

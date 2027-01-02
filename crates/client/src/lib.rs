@@ -29,6 +29,7 @@ pub const DEFAULT_SEND_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Configuration for a [`connect`] sync session.
 #[derive(Clone)]
+#[non_exhaustive]
 pub struct ClientConfig {
     /// Full WebSocket endpoint URL for the target document (for example, `ws://127.0.0.1:8080/docs/my-page`).
     pub url: String,
@@ -94,6 +95,21 @@ impl ClientConfig {
         self.send_timeout = send;
         self
     }
+
+    /// Overrides the maximum outbound encoded frame size before splitting into `Part` frames.
+    ///
+    /// Values below `2` are clamped to `2` because `SyncMessage::parts` requires a header byte
+    /// plus at least one payload byte per frame.
+    pub fn with_part_size(mut self, bytes: usize) -> Self {
+        self.part_size_bytes = bytes.max(2);
+        self
+    }
+
+    /// Overrides the maximum reassembled inbound update payload size in bytes.
+    pub fn with_max_update_bytes(mut self, bytes: usize) -> Self {
+        self.max_update_bytes = bytes;
+        self
+    }
 }
 
 impl fmt::Debug for ClientConfig {
@@ -120,6 +136,7 @@ impl fmt::Debug for ClientConfig {
 
 /// High-level lifecycle state of a sync connection.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum SyncStatus {
     /// Opening a WebSocket connection.
     Connecting,
@@ -144,6 +161,7 @@ pub enum SyncStatus {
 
 /// Events emitted by the background sync task to the owning document/UI thread.
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub enum ClientEvent {
     /// Connection status transitioned.
     Status(SyncStatus),
@@ -171,6 +189,7 @@ pub enum ClientEvent {
 
 /// Commands sent from the owning document/UI thread to the background sync task.
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub enum ClientCommand {
     /// Requests updates the client lacks since the given [`Version`].
     Version(Version),
@@ -187,6 +206,14 @@ pub enum ClientCommand {
 pub struct ClientSender {
     commands: mpsc::UnboundedSender<ClientCommand>,
     disconnect: watch::Sender<bool>,
+}
+
+impl fmt::Debug for ClientSender {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ClientSender")
+            .field("closed", &self.commands.is_closed())
+            .finish()
+    }
 }
 
 impl ClientSender {
@@ -209,6 +236,15 @@ pub struct SyncHandle {
     commands: mpsc::UnboundedSender<ClientCommand>,
     disconnect: watch::Sender<bool>,
     task: JoinHandle<()>,
+}
+
+impl fmt::Debug for SyncHandle {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SyncHandle")
+            .field("closed", &self.commands.is_closed())
+            .field("finished", &self.task.is_finished())
+            .finish()
+    }
 }
 
 impl SyncHandle {
@@ -279,5 +315,14 @@ mod tests {
         let empty = ClientConfig::new("ws://localhost/doc", "");
         let rendered_empty = format!("{empty:?}");
         assert!(!rendered_empty.contains("[REDACTED]"));
+    }
+
+    #[test]
+    fn config_size_builders_clamp_part_size() {
+        let cfg = ClientConfig::new("ws://localhost/doc", "tok")
+            .with_part_size(0)
+            .with_max_update_bytes(1024);
+        assert_eq!(cfg.part_size_bytes, 2);
+        assert_eq!(cfg.max_update_bytes, 1024);
     }
 }
