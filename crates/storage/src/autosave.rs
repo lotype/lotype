@@ -430,7 +430,7 @@ async fn worker_loop<S: DocStore>(
         } else {
             match rx.recv().await {
                 Some(cmd) => state.enqueue_command(cmd),
-                None => break,
+                None => state.closed = true,
             }
         }
     }
