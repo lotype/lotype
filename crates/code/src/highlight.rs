@@ -114,7 +114,9 @@ impl HighlightCache {
             .unwrap_or_else(|| "text".to_owned());
         if canonical == "text"
             || snippet.is_empty()
-            || !crate::languages::LANGUAGES.iter().any(|l| l.id == canonical)
+            || !crate::languages::LANGUAGES
+                .iter()
+                .any(|l| l.id == canonical)
         {
             return StyledText::new(SharedString::from(snippet.to_owned()));
         }
@@ -126,7 +128,8 @@ impl HighlightCache {
         {
             return StyledText::new(SharedString::from(key.1)).with_runs(runs.clone());
         }
-        if !self.snippets.contains_key(&canonical) && self.snippets.len() >= MAX_SNIPPET_HIGHLIGHTERS
+        if !self.snippets.contains_key(&canonical)
+            && self.snippets.len() >= MAX_SNIPPET_HIGHLIGHTERS
         {
             self.snippets.clear();
         }

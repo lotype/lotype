@@ -449,12 +449,15 @@ impl LspSession {
             if remaining.is_zero() {
                 return Err("LSP response timed out".to_owned());
             }
-            let incoming = self.responses.recv_timeout(remaining).map_err(
-                |error| match error {
-                    mpsc::RecvTimeoutError::Timeout => "LSP response timed out".to_owned(),
-                    mpsc::RecvTimeoutError::Disconnected => "LSP response stream closed".to_owned(),
-                },
-            )??;
+            let incoming =
+                self.responses
+                    .recv_timeout(remaining)
+                    .map_err(|error| match error {
+                        mpsc::RecvTimeoutError::Timeout => "LSP response timed out".to_owned(),
+                        mpsc::RecvTimeoutError::Disconnected => {
+                            "LSP response stream closed".to_owned()
+                        }
+                    })??;
             if incoming.get("method").is_none()
                 && incoming.get("id").and_then(Value::as_i64) == Some(id)
             {

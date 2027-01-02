@@ -457,9 +457,11 @@ pub fn parse_code_annotations(
     for word in &words_to_highlight {
         for line in &raw_lines {
             if !line.directive_only {
-                parsed
-                    .word_highlights
-                    .extend(find_word_ranges(visible_slice(line), line.start, word));
+                parsed.word_highlights.extend(find_word_ranges(
+                    visible_slice(line),
+                    line.start,
+                    word,
+                ));
             }
         }
     }
