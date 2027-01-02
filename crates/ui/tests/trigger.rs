@@ -112,7 +112,10 @@ fn trigger_suggest_called_once_per_render_pass(cx: &mut TestAppContext) {
             Some("]]".to_owned()),
             move |query| {
                 counter.set(counter.get() + 1);
-                vec![InlineTriggerItem::new("roadmap", format!("Roadmap {query}"))]
+                vec![InlineTriggerItem::new(
+                    "roadmap",
+                    format!("Roadmap {query}"),
+                )]
             },
             |_, _, _| {},
         )
