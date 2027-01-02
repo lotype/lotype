@@ -221,6 +221,9 @@ fn escape(chars: &mut std::str::Chars) -> Result<Option<char>, Malformed> {
                 false => Err(Malformed),
             };
         };
+        if !digits.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err(Malformed);
+        }
         let unit = u32::from_str_radix(digits, 16).map_err(|_| Malformed)?;
         *chars = chars.as_str()[4..].chars();
         Ok(Some(unit))
@@ -318,6 +321,8 @@ mod tests {
             "{} {}",
             "tru!",
             r#""\ud83dx""#,
+            r#""\u+001""#,
+            r#""\u-001""#,
         ] {
             assert_eq!(read(text), Err(Malformed), "{text}");
         }
