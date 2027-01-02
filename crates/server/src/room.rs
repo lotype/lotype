@@ -132,15 +132,23 @@ impl Room {
     /// Keeps what a client says of itself for those who come later, and
     /// passes it on. A presence of only the client's number is its leaving.
     pub(crate) fn publish(&self, client: u64, presence: Vec<u8>) {
+        if self.failed() {
+            return;
+        }
         let left = presence.len() == size_of::<u64>();
         let message = Bytes::from(SyncMessage::Presence(presence).encode());
         let mut present = lock(&self.present);
-        match left {
-            true => present.remove(&client),
-            false => present.insert(client, (message.clone(), Instant::now())),
+        let should_send = match left {
+            true => present.remove(&client).is_some(),
+            false => {
+                present.insert(client, (message.clone(), Instant::now()));
+                true
+            }
         };
-        // Under the lock, so that the clients hear it in the order kept.
-        let _ = self.relay.send((client, message));
+        if should_send && !self.failed() {
+            // Under the lock, so that the clients hear it in the order kept.
+            let _ = self.relay.send((client, message));
+        }
     }
 
     /// Merges a peer's schema manifest into the room and relays any new entries
@@ -303,6 +311,35 @@ mod tests {
             SyncMessage::decode(&bytes).unwrap(),
             SyncMessage::Presence(latest)
         );
+        assert!(matches!(updates.try_recv(), Err(TryRecvError::Empty)));
+    }
+
+    #[test]
+    fn redundant_leaves_and_failed_room_publishes_are_dropped() {
+        let room = Room::new(Vec::new()).unwrap();
+        let (mut updates, _) = room.subscribe(false);
+        let doc = Document::new(Schema::new());
+        let mut join = Presence::publish(&doc, "Ann", 0, None);
+        Presence::readdress(&mut join, 7).unwrap();
+        let leave = 7_u64.to_le_bytes().to_vec();
+
+        // Leave without prior presence does not broadcast.
+        room.publish(7, leave.clone());
+        assert!(matches!(updates.try_recv(), Err(TryRecvError::Empty)));
+
+        // Join followed by leave broadcasts each once; second leave is ignored.
+        room.publish(7, join.clone());
+        room.publish(7, leave.clone());
+        room.publish(7, leave.clone());
+        assert_eq!(updates.try_recv().unwrap().0, 7);
+        assert_eq!(updates.try_recv().unwrap().0, 7);
+        assert!(matches!(updates.try_recv(), Err(TryRecvError::Empty)));
+
+        // Failed rooms suppress further presence publishes.
+        room.fail();
+        let _ = updates.try_recv().unwrap(); // wake-up marker from fail()
+        room.publish(7, join);
+        room.publish(7, leave);
         assert!(matches!(updates.try_recv(), Err(TryRecvError::Empty)));
     }
 }
