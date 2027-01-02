@@ -152,7 +152,10 @@ pub(super) fn parse_diagnostic_directive(text: &str) -> Option<(Severity, Option
 }
 
 pub(super) fn parse_hover_directive(trimmed: &str) -> Option<(String, String, Option<String>)> {
-    let rest = trimmed.strip_prefix("@hover")?.trim_start();
+    let rest = trimmed
+        .strip_prefix("@hover")?
+        .strip_prefix(char::is_whitespace)?
+        .trim_start();
     let (symbol, detail) = rest.split_once(':')?;
     let symbol = symbol.trim();
     let detail = detail.trim();
@@ -171,24 +174,46 @@ pub(super) fn parse_inline_completions(raw: &str) -> Vec<CompletionItem> {
     if trimmed.is_empty() {
         return Vec::new();
     }
-    trimmed
-        .split(['|', ','])
+    let mut parts = Vec::new();
+    let mut depth = 0usize;
+    let mut start = 0usize;
+    for (idx, ch) in trimmed.char_indices() {
+        match ch {
+            '(' => depth += 1,
+            ')' => depth = depth.saturating_sub(1),
+            '|' | ',' if depth == 0 => {
+                parts.push(&trimmed[start..idx]);
+                start = idx + ch.len_utf8();
+            }
+            _ => {}
+        }
+    }
+    parts.push(&trimmed[start..]);
+    parts
+        .into_iter()
         .filter_map(|entry| {
             let entry = entry.trim();
             if entry.is_empty() {
                 return None;
             }
             if let Some(paren) = entry.find('(') {
-                let label = entry[..paren].trim().to_owned();
+                let label = entry[..paren].trim();
+                if label.is_empty() {
+                    return None;
+                }
                 return Some(CompletionItem {
-                    label,
+                    label: label.to_owned(),
                     kind: CompletionKind::Function,
                     detail: Some(entry[paren..].trim().to_owned()),
                 });
             }
             if let Some((name, ty)) = entry.split_once(':') {
+                let label = name.trim();
+                if label.is_empty() {
+                    return None;
+                }
                 return Some(CompletionItem {
-                    label: name.trim().to_owned(),
+                    label: label.to_owned(),
                     kind: CompletionKind::Property,
                     detail: Some(ty.trim().to_owned()),
                 });
@@ -380,6 +405,9 @@ pub(super) fn find_symbol_in_line(
     line_start: usize,
     symbol: &str,
 ) -> Option<Range<usize>> {
+    if symbol.is_empty() {
+        return None;
+    }
     let is_ident = |ch: char| ch.is_alphanumeric() || ch == '_' || ch == '$';
     let mut search_from = 0;
     while let Some(rel) = line[search_from..].find(symbol) {
@@ -411,4 +439,24 @@ pub(super) fn find_word_ranges(line: &str, line_start: usize, word: &str) -> Vec
         from = end;
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn directive_parsers_handle_prefix_boundary_and_param_commas() {
+        assert_eq!(parse_hover_directive("@hovered: true"), None);
+        assert_eq!(
+            parse_hover_directive("@hover x: number"),
+            Some(("x".into(), "number".into(), None))
+        );
+        let items = parse_inline_completions("slice(start: number, end: number) | () | : bad | trim()");
+        assert_eq!(items.len(), 2);
+        assert_eq!(items[0].label, "slice");
+        assert_eq!(items[0].detail.as_deref(), Some("(start: number, end: number)"));
+        assert_eq!(items[1].label, "trim");
+        assert_eq!(find_symbol_in_line("let x = 1;", 0, ""), None);
+    }
 }
