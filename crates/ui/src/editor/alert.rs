@@ -1,11 +1,13 @@
 //! GitHub's alerts, as GitHub draws them: a title with the icon and the
 //! colour of their kind. A click on the title picks another kind.
 
+use std::cell::Cell;
 use std::collections::HashMap;
+use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, ClickEvent, Context, FontWeight, Hsla, MouseButton, MouseDownEvent, Rgba,
-    SharedString, anchored, deferred, div, point, prelude::*, px,
+    AnyElement, App, Bounds, ClickEvent, Context, FontWeight, Hsla, MouseButton, MouseDownEvent,
+    Pixels, Rgba, SharedString, anchored, canvas, deferred, div, point, prelude::*, px,
 };
 use gpui_component::list::ListItem;
 use gpui_component::{ActiveTheme, Sizable, ThemeStyled, h_flex, v_flex};
@@ -111,12 +113,15 @@ impl EditorView {
         let look = look_of(&self.alert_looks, current);
         let (title, svg) = (look.title, icon_of(current));
         let color = look.color.of(cx.theme().mode.is_dark());
+        let open = self.alert_menu == Some(block);
+        let title_bounds = open.then(|| Rc::new(Cell::new(None::<Bounds<Pixels>>)));
         let toggle = cx.listener(move |view: &mut Self, _: &MouseDownEvent, _, cx| {
             cx.stop_propagation();
             view.alert_menu = (view.alert_menu != Some(block)).then_some(block);
             cx.notify();
         });
         let title = h_flex()
+            .relative()
             .gap_1()
             .items_center()
             .text_color(color)
@@ -124,6 +129,12 @@ impl EditorView {
             .cursor_pointer()
             .debug_selector(|| "alert-kind".to_owned())
             .on_mouse_down(MouseButton::Left, toggle)
+            .children(title_bounds.as_ref().map(|slot| {
+                let slot = Rc::clone(slot);
+                canvas(move |bounds, _, _| slot.set(Some(bounds)), |_, _, _, _| {})
+                    .absolute()
+                    .size_full()
+            }))
             .child(icon(svg).size_4())
             .child(title)
             .child(
@@ -131,13 +142,19 @@ impl EditorView {
                     .xsmall()
                     .text_color(cx.theme().muted_foreground),
             );
-        let menu = (self.alert_menu == Some(block)).then(|| self.alert_menu(block, current, cx));
+        let menu = title_bounds.map(|bounds| self.alert_menu(block, current, bounds, cx));
         // The menu hangs from under the title, where this empty line is.
         let under = menu.map(|menu| div().h_0().child(menu));
         v_flex().child(title).children(under).into_any_element()
     }
 
-    fn alert_menu(&self, block: BlockId, current: AlertKind, cx: &mut Context<Self>) -> AnyElement {
+    fn alert_menu(
+        &self,
+        block: BlockId,
+        current: AlertKind,
+        title_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let dark = cx.theme().mode.is_dark();
         let items = alert::KINDS.into_iter().map(|kind| {
             let look = look_of(&self.alert_looks, kind);
@@ -164,7 +181,14 @@ impl EditorView {
                 .debug_selector(move || format!("alert-kind-{name}"))
                 .child(ListItem::new(name).child(row).on_click(choose))
         });
-        let close = cx.listener(|view: &mut Self, _: &MouseDownEvent, _, cx| {
+        let close = cx.listener(move |view: &mut Self, event: &MouseDownEvent, _, cx| {
+            // Let the title's own mouse-down handler toggle the menu closed.
+            if title_bounds
+                .get()
+                .is_some_and(|bounds| bounds.contains(&event.position))
+            {
+                return;
+            }
             if view.alert_menu.take().is_some() {
                 cx.notify();
             }
