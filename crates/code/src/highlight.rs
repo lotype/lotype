@@ -34,6 +34,12 @@ struct CachedHighlight {
     styles: Vec<(Range<usize>, HighlightStyle)>,
 }
 
+struct CachedSnippetRuns {
+    theme: Arc<HighlightTheme>,
+    base_color: Hsla,
+    runs: Vec<TextRun>,
+}
+
 const MAX_SNIPPET_HIGHLIGHTERS: usize = 16;
 const MAX_SNIPPET_RUNS_CACHE: usize = 64;
 
@@ -42,7 +48,7 @@ const MAX_SNIPPET_RUNS_CACHE: usize = 64;
 pub(crate) struct HighlightCache {
     blocks: HashMap<BlockId, CachedHighlight>,
     snippets: HashMap<String, (String, SyntaxHighlighter)>,
-    snippet_runs: HashMap<(String, String), (Arc<HighlightTheme>, Hsla, Vec<TextRun>)>,
+    snippet_runs: HashMap<(String, String), CachedSnippetRuns>,
 }
 
 impl HighlightCache {
@@ -122,11 +128,11 @@ impl HighlightCache {
         }
         let theme = &cx.theme().highlight_theme;
         let key = (canonical.clone(), snippet.to_owned());
-        if let Some((cached_theme, cached_color, runs)) = self.snippet_runs.get(&key)
-            && Arc::ptr_eq(cached_theme, theme)
-            && *cached_color == base_color
+        if let Some(cached) = self.snippet_runs.get(&key)
+            && Arc::ptr_eq(&cached.theme, theme)
+            && cached.base_color == base_color
         {
-            return StyledText::new(SharedString::from(key.1)).with_runs(runs.clone());
+            return StyledText::new(SharedString::from(key.1)).with_runs(cached.runs.clone());
         }
         if !self.snippets.contains_key(&canonical)
             && self.snippets.len() >= MAX_SNIPPET_HIGHLIGHTERS
@@ -161,8 +167,14 @@ impl HighlightCache {
             self.snippet_runs.clear();
         }
         let text = key.1.clone();
-        self.snippet_runs
-            .insert(key, (Arc::clone(theme), base_color, runs.clone()));
+        self.snippet_runs.insert(
+            key,
+            CachedSnippetRuns {
+                theme: Arc::clone(theme),
+                base_color,
+                runs: runs.clone(),
+            },
+        );
         StyledText::new(SharedString::from(text)).with_runs(runs)
     }
 }
