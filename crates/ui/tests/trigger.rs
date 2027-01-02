@@ -97,3 +97,32 @@ fn peer_typing_before_dismissed_trigger_keeps_menu_closed(cx: &mut TestAppContex
     ed.keys("enter");
     ed.assert(blocks![p!["note: [[road"], p!["<a>"]]);
 }
+
+#[gpui::test]
+fn trigger_suggest_called_once_per_render_pass(cx: &mut TestAppContext) {
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    let calls = Rc::new(Cell::new(0usize));
+    let counter = Rc::clone(&calls);
+    let editor = lotype_core::test_support::editor(blocks![p!["[[road<a>"]]);
+    let mut ed = EditorTestContext::with_view(cx, |cx| {
+        EditorView::new(editor, cx).with_inline_trigger(
+            "[[",
+            Some("]]".to_owned()),
+            move |query| {
+                counter.set(counter.get() + 1);
+                vec![InlineTriggerItem::new("roadmap", format!("Roadmap {query}"))]
+            },
+            |_, _, _| {},
+        )
+    });
+    ed.settle();
+    calls.set(0);
+    ed.view.update(ed.cx, |_, cx| cx.notify());
+    ed.cx.update(|window, cx| {
+        let _ = window.simulate_next_frame(cx);
+    });
+    assert!(ed.cx.debug_bounds("trigger-list").is_some());
+    assert_eq!(calls.get(), 1);
+}
