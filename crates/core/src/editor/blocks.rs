@@ -276,48 +276,66 @@ impl Editor {
                 Ok(true)
             }
             Some(Selection::Blocks(blocks)) => {
-                let Some(&after) = blocks.last() else {
-                    return Ok(false);
-                };
-                if blocks.iter().any(|block| self.doc.is_table_part(*block)) {
+                if blocks.is_empty() || blocks.iter().any(|block| self.doc.is_table_part(*block)) {
                     return Ok(false);
                 }
                 let mut pasted = Document::new(self.doc.schema().clone());
                 pasted.insert_markdown(None, 0, text)?;
-                self.apply(|doc, _| {
-                    let parent = doc.parent(after)?;
-                    let index = doc.index_of(after)? + 1;
-                    let inserted = doc.insert_document(parent, index, &pasted)?;
-                    for block in &inserted {
-                        if doc.spec(*block)?.is_top_level() {
-                            doc.lift_to_top(*block)?;
-                        }
-                    }
-                    let next = if inserted.is_empty() {
-                        Selection::Blocks(blocks)
-                    } else {
-                        Selection::Blocks(inserted)
-                    };
-                    Ok(Some(next))
-                })?;
-                Ok(true)
+                self.paste_after_blocks(blocks, &pasted)
             }
             _ => Ok(false),
         }
+    }
+
+    pub(super) fn paste_after_blocks(
+        &mut self,
+        blocks: Vec<BlockId>,
+        pasted: &Document,
+    ) -> Result<bool> {
+        let Some(&after) = blocks.last() else {
+            return Ok(false);
+        };
+        if blocks.iter().any(|block| self.doc.is_table_part(*block)) {
+            return Ok(false);
+        }
+        self.apply(|doc, _| {
+            let parent = doc.parent(after)?;
+            let index = doc.index_of(after)? + 1;
+            let inserted = doc.insert_document(parent, index, pasted)?;
+            for block in &inserted {
+                if doc.spec(*block)?.is_top_level() {
+                    doc.lift_to_top(*block)?;
+                }
+            }
+            let next = if inserted.is_empty() {
+                Selection::Blocks(blocks)
+            } else {
+                Selection::Blocks(inserted)
+            };
+            Ok(Some(next))
+        })?;
+        Ok(true)
     }
 
     /// Inserts the blocks of a pasted document, as a step of its own, as
     /// ProseMirror pastes a slice: a single paragraph goes into the text at
     /// the caret, and blocks go between the two halves of the block at the
     /// caret, with the first joining the text before the caret when it is a
-    /// paragraph and the text after the caret joining the last. Code and
-    /// table cells take the pasted text as plain text. What the schema lacks
-    /// is left out, as [`Document::insert_document`] leaves it.
+    /// paragraph and the text after the caret joining the last. Whole-block
+    /// selections insert the pasted blocks right after the last selected
+    /// block. Code and table cells take the pasted text as plain text. What
+    /// the schema lacks is left out, as [`Document::insert_document`] leaves it.
     pub fn paste_document(&mut self, pasted: &Document) -> Result<()> {
         self.paste_document_inner(pasted, false)
     }
 
     fn paste_document_inner(&mut self, pasted: &Document, select_code: bool) -> Result<()> {
+        if let Some(Selection::Blocks(blocks)) = self.selection.clone() {
+            return match self.paste_after_blocks(blocks, pasted)? {
+                true => Ok(()),
+                false => Err(Error::NoSelection),
+            };
+        }
         let (anchor, head) = text_selection(self.selection.as_ref())?;
         let top = pasted.children(None)?;
         let (start, _) = self.doc.ordered(anchor, head)?;
