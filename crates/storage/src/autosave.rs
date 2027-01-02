@@ -168,7 +168,7 @@ impl AutoSaver {
     ) -> Result<Self, StoreError> {
         let version = doc.version();
         let waiting = doc.export_waiting()?;
-        let has_exported_once = version != Version::default() || waiting.is_some();
+        let has_exported_once = version != Version::default();
         Ok(Self::spawn(
             store,
             doc_id,
@@ -269,9 +269,9 @@ impl AutoSaver {
             .as_ref()
             .ok_or_else(|| -> StoreError { "auto-save worker shut down".into() })?;
         self.status_cell.enqueue(tx, updates)?;
+        cursor.has_exported_once |= version != Version::default();
         cursor.version = version;
         cursor.waiting = waiting;
-        cursor.has_exported_once = true;
         Ok(true)
     }
 
