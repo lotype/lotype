@@ -222,8 +222,9 @@ impl Editor {
                         return Err(self.history_failed(error));
                     }
                     // Loro dropped its redo steps when it recorded the edit,
-                    // and now holds the undone edit as one. Emptying this
-                    // list keeps `redo` away from it.
+                    // and now holds the undone edit as one. Clear both so a
+                    // later redo cannot skip a dead step and re-apply the failure.
+                    self.history.clear_redo();
                     self.redo_steps.clear();
                 }
                 let doc = &self.doc;
@@ -448,6 +449,11 @@ impl Editor {
                 step = self.undo_steps.pop_back();
             }
             let Some(step) = step else {
+                // Loro skipped dead steps into its extra slot beyond MAX_UNDO_STEPS.
+                // Re-apply that out-of-window step so the document and redo stack stay aligned.
+                if changed && let Err(error) = self.history.redo() {
+                    return Err(self.history_failed(error));
+                }
                 return Ok(false);
             };
             let mut after = if popped == 1 { top_after } else { step.after };
@@ -486,6 +492,9 @@ impl Editor {
                 step = self.redo_steps.pop();
             }
             let Some(step) = step else {
+                if changed && let Err(error) = self.history.undo() {
+                    return Err(self.history_failed(error));
+                }
                 return Ok(false);
             };
             let mut before = if popped == 1 { top_before } else { step.before };
@@ -537,5 +546,24 @@ fn text_selection(selection: Option<&Selection>) -> Result<(Pos, Pos)> {
     match selection {
         Some(Selection::Text { anchor, head }) => Ok((*anchor, *head)),
         _ => Err(Error::NoSelection),
+    }
+}
+
+/// Keeps `selection` valid after an edit that may auto-remove an emptied container
+/// (such as an alert) included in `Selection::Blocks`.
+pub(super) fn keep_live_selection(
+    doc: &Document,
+    selection: Option<&Selection>,
+) -> Option<Selection> {
+    match selection? {
+        Selection::Blocks(blocks) => {
+            let live: Vec<_> = blocks
+                .iter()
+                .copied()
+                .filter(|block| doc.contains(*block))
+                .collect();
+            (!live.is_empty()).then_some(Selection::Blocks(live))
+        }
+        other => doc.check_selection(other).ok().map(|()| other.clone()),
     }
 }

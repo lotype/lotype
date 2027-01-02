@@ -207,4 +207,18 @@ mod tests {
         ed.indent().unwrap();
         assert!(fork_matches(&mut ed));
     }
+
+    #[test]
+    fn failed_step_rollback_clears_loro_redo_stack() {
+        let mut ed = editor(blocks![p!["hello<a>"]]);
+        let blk = ed.document().blocks()[0];
+        let result = ed.step(false, |doc, _| {
+            doc.insert_text(blk, 5, "!")?;
+            Err(Error::NoSelection)
+        });
+        assert!(matches!(result, Err(Error::NoSelection)));
+        assert_eq!(ed.document().text(blk).unwrap(), "hello");
+        assert_eq!(ed.history.redo_count(), 0);
+        assert!(!ed.can_redo());
+    }
 }

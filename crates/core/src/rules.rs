@@ -97,7 +97,15 @@ pub(crate) fn inline_math_rule(typed: &str) -> Option<InlineMathRule> {
     while let Some(open) = before[..scan].rfind('$') {
         let prev = before[..open].chars().next_back();
         if matches!(prev, Some('$' | '\\')) {
-            scan = open;
+            if prev == Some('$') {
+                // Skip the entire contiguous `$` run so `$$x$` cannot match as `$x`.
+                scan = before[..open]
+                    .bytes()
+                    .rposition(|b| b != b'$')
+                    .map_or(0, |idx| idx + 1);
+            } else {
+                scan = open;
+            }
             continue;
         }
         if prev.is_some_and(|c| c.is_ascii_digit()) {
@@ -143,11 +151,16 @@ pub(crate) fn mark_rule(typed: &str) -> Option<MarkRule> {
         let last = before[..open].chars().next_back();
         // Code may follow anything but another backtick. The others start a
         // word, so that `2*3*4` and `snake_case_` stay as typed.
-        let starts = match delimiter {
-            "`" => last != Some('`'),
-            _ => last.is_none_or(char::is_whitespace),
+        let (starts, flanked) = match delimiter {
+            "`" => (last != Some('`'), !content.trim().is_empty()),
+            _ => (
+                last.is_none_or(char::is_whitespace),
+                !content.is_empty()
+                    && !content.starts_with(char::is_whitespace)
+                    && !content.ends_with(char::is_whitespace),
+            ),
         };
-        (starts && !content.trim().is_empty()).then(|| MarkRule {
+        (starts && flanked).then(|| MarkRule {
             mark,
             open: open..open + delimiter.len(),
             close: before.len()..typed.len(),
@@ -217,12 +230,28 @@ mod tests {
             "****",
             "** **",
             "2*3*",
+            "2 * 3 *",
+            "a ** b **",
             "snake_case_",
             "``x`",
             "*x",
             "x*",
         ] {
             assert_eq!(rule(plain), None, "{plain:?}");
+        }
+    }
+
+    #[test]
+    fn inline_math_rule_skips_contiguous_dollar_runs() {
+        assert_eq!(
+            inline_math_rule("$x$"),
+            Some(InlineMathRule {
+                replace: 0..3,
+                tex: "x".to_owned(),
+            })
+        );
+        for plain in ["$$x$", "$$$x$", "5$x$", "$ x$", "$x $"] {
+            assert_eq!(inline_math_rule(plain), None, "{plain:?}");
         }
     }
 }

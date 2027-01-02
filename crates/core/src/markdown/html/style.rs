@@ -100,11 +100,30 @@ pub(super) fn format_inline_code(code: &str) -> String {
 }
 
 pub(super) fn format_link_dest(dest: &str) -> String {
-    if dest.contains([' ', '(', ')']) {
-        format!("<{dest}>")
+    let clean: String = dest.chars().filter(|c| !c.is_control()).collect();
+    if clean.contains([' ', '(', ')', '<', '>']) {
+        let escaped = clean.replace('<', "%3C").replace('>', "%3E");
+        format!("<{escaped}>")
     } else {
-        dest.to_owned()
+        clean
     }
+}
+
+pub(super) fn escape_link_label(label: &str) -> String {
+    label
+        .replace('\\', "\\\\")
+        .replace('[', "\\[")
+        .replace(']', "\\]")
+}
+
+pub(super) fn has_scheme_ignore_ascii_case(url: &str, scheme: &str) -> bool {
+    let stripped: String = url
+        .chars()
+        .filter(|c| !c.is_ascii_control() && !c.is_ascii_whitespace())
+        .collect();
+    stripped
+        .get(..scheme.len())
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case(scheme))
 }
 
 pub(super) fn longest_run(s: &str, needle: u8) -> usize {

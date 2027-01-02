@@ -1,4 +1,4 @@
-use super::{Editor, text_selection};
+use super::{Editor, keep_live_selection, text_selection};
 use crate::attrs::{BLOCK_STYLE, mark};
 use crate::{
     Atom, BlockId, Content, Document, Error, OBJECT, Pos, Result, Role, Selection, Span, Value,
@@ -43,7 +43,7 @@ impl Editor {
                     doc.set_attr(block, key, value.clone())?;
                 }
             }
-            Ok(selection.cloned())
+            Ok(keep_live_selection(doc, selection))
         })
     }
 
@@ -92,15 +92,28 @@ impl Editor {
                     None => return Ok(selection.cloned()),
                 },
             };
-            // In order, each after the one before when they go after.
+            // In order, each after the one before when they go after, or when
+            // moving the previous block emptied and removed the target alert.
             let mut target = target;
+            let mut after = after;
             for block in outermost {
-                doc.move_block_next_to(block, target, after)?;
-                if after {
-                    target = block;
+                match doc.move_block_next_to(block, target, after) {
+                    Ok(()) => {
+                        if after || !doc.contains(target) {
+                            target = block;
+                            after = true;
+                        }
+                    }
+                    Err(
+                        Error::TopLevelOnly(_)
+                        | Error::TooDeep
+                        | Error::TablePart
+                        | Error::CyclicMove,
+                    ) => {}
+                    Err(error) => return Err(error),
                 }
             }
-            Ok(selection.cloned())
+            Ok(keep_live_selection(doc, selection))
         })
     }
 
@@ -138,7 +151,7 @@ impl Editor {
             for parent in around {
                 doc.remove_if_emptied(parent?)?;
             }
-            Ok(selection.cloned())
+            Ok(keep_live_selection(doc, selection))
         })
     }
 
@@ -146,7 +159,8 @@ impl Editor {
     /// with the marks typed text would get there.
     pub fn insert_atom(&mut self, atom: Atom) -> Result<()> {
         let (anchor, head) = text_selection(self.selection.as_ref())?;
-        let marks = self.active_marks()?;
+        let mut marks = self.active_marks()?;
+        self.doc.fit_mark_map(&mut marks);
         let span = Span::atom(atom, marks);
         self.apply(|doc, _| {
             let caret = doc.delete_range(anchor, head)?;
@@ -174,7 +188,9 @@ impl Editor {
                 end,
             });
         };
-        let span = Span::atom(atom, existing.marks.clone());
+        let mut marks = existing.marks.clone();
+        self.doc.fit_mark_map(&mut marks);
+        let span = Span::atom(atom, marks);
         self.apply(|doc, _| {
             doc.delete_text(at.block, at.offset..end)?;
             doc.insert_spans(at.block, at.offset, std::slice::from_ref(&span))?;
@@ -214,6 +230,7 @@ impl Editor {
         let links = is_address(address) && self.doc.mark_spec(mark::LINK).is_ok();
         let selected = !self.doc.segments(anchor, head)?.is_empty();
         let mut marks = self.active_marks()?;
+        self.doc.fit_mark_map(&mut marks);
         if links {
             marks.insert(mark::LINK.to_owned(), Value::from(address));
         }
@@ -253,13 +270,9 @@ impl Editor {
                 if start.block.column().is_some() || self.doc.role(start.block) == Role::Code {
                     return Ok(false);
                 }
-                self.paste_markdown(text)?;
-                if let Some(Selection::Text { anchor, head }) = self.selection
-                    && anchor == head
-                    && self.doc.role(head.block) == Role::Code
-                {
-                    self.selection = Some(Selection::Blocks(vec![head.block]));
-                }
+                let mut pasted = Document::new(self.doc.schema().clone());
+                pasted.insert_markdown(None, 0, text)?;
+                self.paste_document_inner(&pasted, true)?;
                 Ok(true)
             }
             Some(Selection::Blocks(blocks)) => {
@@ -301,6 +314,10 @@ impl Editor {
     /// table cells take the pasted text as plain text. What the schema lacks
     /// is left out, as [`Document::insert_document`] leaves it.
     pub fn paste_document(&mut self, pasted: &Document) -> Result<()> {
+        self.paste_document_inner(pasted, false)
+    }
+
+    fn paste_document_inner(&mut self, pasted: &Document, select_code: bool) -> Result<()> {
         let (anchor, head) = text_selection(self.selection.as_ref())?;
         let top = pasted.children(None)?;
         let (start, _) = self.doc.ordered(anchor, head)?;
@@ -312,16 +329,17 @@ impl Editor {
                     && pasted.children(Some(block))?.is_empty(),
             )
         };
+        let single_paragraph = top.len() == 1 && paragraph(top[0])?;
         let mut spans = match top[..] {
             _ if plain => {
                 let marks = self.active_marks()?;
                 vec![Span::new(pasted.to_plain_text(), marks)]
             }
-            [only] if paragraph(only)? => pasted.spans(only)?,
+            [only] if single_paragraph => pasted.spans(only)?,
             _ => Vec::new(),
         };
         self.doc.fit_marks(&mut spans);
-        if plain || paragraph_only(&top, &spans) {
+        if plain || top.is_empty() || single_paragraph {
             return self.apply(|doc, _| {
                 let caret = doc.delete_range(anchor, head)?;
                 doc.insert_spans(caret.block, caret.offset, &spans)?;
@@ -332,7 +350,20 @@ impl Editor {
                 ))))
             });
         }
-        let first_joins = paragraph(top[0])?;
+        let first_kept = top.iter().copied().find(|&block| {
+            let Ok(kind) = pasted.block_type(block) else {
+                return false;
+            };
+            if kind == crate::block::TABLE {
+                let has = |name| self.doc.schema().block_spec(name).is_some();
+                has(crate::block::TABLE)
+                    && has(crate::block::TABLE_ROW)
+                    && has(crate::block::TABLE_CELL)
+            } else {
+                self.doc.schema().block_spec(&kind).is_some() && !pasted.is_table_part(block)
+            }
+        });
+        let first_joins = first_kept.map(paragraph).transpose()?.unwrap_or(false);
         self.apply(|doc, _| {
             let caret = doc.delete_range(anchor, head)?;
             let tail = doc.split_block(caret)?.block;
@@ -353,6 +384,7 @@ impl Editor {
                 doc.merge_backward(inserted[0])?;
             } else if doc.text_len(caret.block)? == 0 {
                 doc.remove_block(caret.block)?;
+                doc.remove_if_emptied(parent)?;
             }
             // The text after the caret joins the last pasted block, unless
             // that holds no text (as a divider does) or is a code block with
@@ -366,7 +398,11 @@ impl Editor {
                 true => doc.merge_backward(tail)?.unwrap_or(Pos::new(tail, 0)),
                 false => Pos::new(tail, 0),
             };
-            Ok(Some(Selection::caret(caret)))
+            if select_code && doc.role(caret.block) == Role::Code {
+                Ok(Some(Selection::Blocks(vec![caret.block])))
+            } else {
+                Ok(Some(Selection::caret(caret)))
+            }
         })
     }
 
@@ -443,11 +479,6 @@ fn is_address(text: &str) -> bool {
     let schemes = ["https://", "http://", "mailto:"];
     let named = |scheme: &&str| text.len() > scheme.len() && text.starts_with(*scheme);
     schemes.iter().any(named) && !text.contains(char::is_whitespace)
-}
-
-/// Whether a paste is one paragraph's text, or nothing.
-fn paragraph_only(top: &[BlockId], spans: &[Span]) -> bool {
-    top.is_empty() || top.len() == 1 && !spans.is_empty()
 }
 
 /// Whether `text` is a single CommonMark backtick-fenced block whose opening

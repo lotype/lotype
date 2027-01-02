@@ -96,3 +96,32 @@ fn marks_plain_code_editor_span_wrapper_as_not_rich() {
     assert!(!rich);
     assert_eq!(md, "fn main() {}");
 }
+
+#[test]
+fn closes_unclosed_tags_at_ancestor_boundary() {
+    assert_eq!(
+        html_to_markdown("<ul><li><p>one</li><li>two</li></ul>"),
+        "- one\n- two"
+    );
+    assert_eq!(html_to_markdown("<p><span>one</p><p>two</p>"), "one\n\ntwo");
+    assert_eq!(
+        html_to_markdown("<table><tr><td><p>a</td><td>b</td></tr></table>"),
+        "| a | b |\n| --- | --- |"
+    );
+    assert_eq!(html_to_markdown("<ul><li>one</ul>"), "- one");
+}
+
+#[test]
+fn blocks_uppercase_dangerous_schemes_and_sanitizes_links() {
+    let html = concat!(
+        r#"<p><a href="JAVASCRIPT:alert(1)">bad</a> "#,
+        r#"<img src="DATA:image/png;base64,AAAA" alt="skip"> "#,
+        r#"<a href="java&#x09;script:alert(1)">tab</a> "#,
+        r#"<a href="https://example.com/a>b">angle</a> "#,
+        r#"<a href="https://example.com">[x]</a></p>"#,
+    );
+    assert_eq!(
+        html_to_markdown(html),
+        "bad tab [angle](<https://example.com/a%3Eb>) [\\[x\\]](https://example.com)"
+    );
+}

@@ -159,7 +159,11 @@ impl Document {
                     } = change.target
                 {
                     let node = TreeID::new(*peer, *counter);
-                    seen.lock().unwrap().push((node, marker.is_some()));
+                    let trashed = matches!(
+                        marker,
+                        Some(loro::ValueOrContainer::Value(loro::LoroValue::Bool(true)))
+                    );
+                    seen.lock().unwrap().push((node, trashed));
                 }
             }
         }));
@@ -338,5 +342,31 @@ impl Document {
             .unwrap_or(anchor.offset);
         let pos = Pos::new(block, offset);
         self.check_pos(pos).ok().map(|()| pos)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Schema, block};
+
+    #[test]
+    fn import_ignores_false_trash_marker() {
+        let mut src = Document::new(Schema::builtin());
+        let p_id = src.insert_block(None, 0, block::PARAGRAPH).unwrap();
+        let mut dst = Document::new(Schema::builtin());
+        dst.import(&src.export_snapshot().unwrap()).unwrap();
+        assert!(dst.contains(p_id));
+
+        src.tree
+            .get_meta(p_id.0)
+            .unwrap()
+            .insert(TRASH, false)
+            .unwrap();
+        src.commit();
+        dst.import(&src.export_updates(&dst.version()).unwrap())
+            .unwrap();
+        assert!(!dst.is_trash(p_id.0));
+        assert!(dst.contains(p_id));
     }
 }

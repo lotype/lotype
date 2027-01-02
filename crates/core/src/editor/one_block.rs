@@ -2,7 +2,7 @@
 //! swatch, an alert's title, a side menu's add button or handle. Each is one
 //! undo step, so that no view writes a block's attributes itself.
 
-use super::Editor;
+use super::{Editor, keep_live_selection};
 use crate::attrs::{Align, BlockColor, LARGEST_LIST_NUMBER, attr, block as types};
 use crate::{AlertKind, BlockId, Document, Error, Pos, Result, Selection};
 
@@ -227,7 +227,7 @@ impl Editor {
     ) -> Result<()> {
         self.apply(|doc, selection| {
             doc.move_block_next_to(block, target, after)?;
-            Ok(selection.cloned())
+            Ok(keep_live_selection(doc, selection))
         })
     }
 

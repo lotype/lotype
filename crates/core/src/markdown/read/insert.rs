@@ -31,6 +31,11 @@ impl Document {
         let depth = top.map_or(Ok(0), |parent| self.depth(parent))?;
         let mut next = HashMap::from([(top, index)]);
         let mut made = Vec::new();
+        let text_block = self
+            .schema()
+            .text_block()
+            .unwrap_or(block::PARAGRAPH)
+            .to_owned();
         // In reading order: a block, what is in it, then the block after it.
         let nodes = Reader::for_schema(self.schema()).read(markdown);
         let mut stack: Vec<_> = nodes.into_iter().rev().map(|n| (top, depth, n)).collect();
@@ -53,7 +58,7 @@ impl Document {
             if unmade || part || nested || lacks(&node.block_type) {
                 node.keep_attachment_as_link();
                 // Without its type, its attributes mean nothing.
-                (node.block_type, node.attrs) = (block::PARAGRAPH.into(), Vec::new());
+                (node.block_type, node.attrs) = (text_block.clone().into(), Vec::new());
                 if node.spans.is_empty() {
                     // It says nothing itself, so what is in it takes its place.
                     let children = node.children.into_iter().rev();
@@ -75,7 +80,7 @@ impl Document {
             let holds_text = self.holds_text(&node.block_type)?;
             if !holds_text && !node.spans.is_empty() {
                 // The type holds no text here, so its text goes first inside it.
-                let mut text = Node::new(block::PARAGRAPH);
+                let mut text = Node::new_cow(text_block.clone().into());
                 text.spans = std::mem::take(&mut node.spans);
                 node.children.insert(0, text);
             }
@@ -104,6 +109,14 @@ impl Document {
         Ok(made)
     }
 
+    /// Leaves off the marks the schema lacks or has with another kind of value.
+    pub(crate) fn fit_mark_map(&self, marks: &mut std::collections::BTreeMap<String, Value>) {
+        marks.retain(|name, value| {
+            let spec = self.mark_spec(name);
+            spec.is_ok_and(|spec| spec.check_value(value).is_ok())
+        });
+    }
+
     /// Leaves off the marks the schema lacks, or has with another kind of
     /// value, and the atoms of types it lacks.
     pub(crate) fn fit_marks(&self, spans: &mut Vec<Span>) {
@@ -112,11 +125,7 @@ impl Document {
             atom.is_none_or(|atom| self.schema().inline_spec(&atom.name).is_some())
         });
         for span in spans {
-            let fits = |name: &String, value: &mut Value| {
-                let spec = self.mark_spec(name);
-                spec.is_ok_and(|spec| spec.check_value(value).is_ok())
-            };
-            span.marks.retain(fits);
+            self.fit_mark_map(&mut span.marks);
         }
     }
 
