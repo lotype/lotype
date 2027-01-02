@@ -19,11 +19,13 @@ impl SqliteStore {
         let path = path.as_ref();
         let db = Connection::open(path)?;
         if path != Path::new(":memory:") {
+            // Set busy_timeout before switching journal_mode so concurrent opens
+            // wait for the lock instead of failing immediately with SQLITE_BUSY.
             // WAL lets a workspace open a second read/index connection on the
             // same database file without blocking writers.
             db.execute_batch(
-                "PRAGMA journal_mode = WAL;
-                 PRAGMA busy_timeout = 5000;
+                "PRAGMA busy_timeout = 5000;
+                 PRAGMA journal_mode = WAL;
                  PRAGMA synchronous = NORMAL;",
             )?;
         }
@@ -74,25 +76,30 @@ impl DocStore for SqliteStore {
     async fn load(&self, doc: &DocId) -> Result<Vec<Vec<u8>>, StoreError> {
         let doc = doc.as_str().to_owned();
         self.run(move |db| {
-            // To write from the start: another connection to the file that
-            // wrote after a read here would fail the rows' replacement.
-            let db = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-            let rows: Vec<Vec<u8>> = db
-                .prepare("SELECT bytes FROM lotype_updates WHERE doc = ?1 ORDER BY id")?
-                .query_map([&doc], |row| row.get(0))?
-                .collect::<Result<_, _>>()?;
+            let rows = read_rows(db, &doc)?;
+            if rows.len() < 2 {
+                return Ok(rows);
+            }
+            // Take a write lock before re-reading so another connection writing
+            // concurrently cannot cause compaction to overwrite newer rows.
+            let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let rows = read_rows(&tx, &doc)?;
             if rows.len() < 2 {
                 return Ok(rows);
             }
             let merged = merge(&rows)?;
-            db.execute("DELETE FROM lotype_updates WHERE doc = ?1", [&doc])?;
-            for bytes in &merged {
-                db.execute(
-                    "INSERT INTO lotype_updates (doc, bytes) VALUES (?1, ?2)",
-                    params![doc, bytes],
-                )?;
+            if merged == rows {
+                return Ok(merged);
             }
-            db.commit()?;
+            tx.execute("DELETE FROM lotype_updates WHERE doc = ?1", [&doc])?;
+            {
+                let mut stmt =
+                    tx.prepare("INSERT INTO lotype_updates (doc, bytes) VALUES (?1, ?2)")?;
+                for bytes in &merged {
+                    stmt.execute(params![&doc, bytes])?;
+                }
+            }
+            tx.commit()?;
             Ok(merged)
         })
         .await
