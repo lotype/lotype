@@ -2,7 +2,7 @@
 
 use gpui::{
     AnyElement, App, AppContext as _, ClickEvent, Entity, Focusable as _, KeyDownEvent,
-    MouseButton, Window, div, prelude::*, px,
+    MouseButton, Window, canvas, div, prelude::*, px,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::input::{Input, InputEvent, InputState};
@@ -65,7 +65,24 @@ impl CodeState {
             });
         let menu = self.render_language_menu(args, cx);
         let under = menu.map(|menu| div().h_0().child(menu));
-        let lang_slot = v_flex().child(lang_button).children(under);
+        let lang_control = if self.language_menu == Some(block_id) {
+            let bounds_cell = self.language_button_bounds.clone();
+            div()
+                .relative()
+                .child(lang_button)
+                .child(
+                    canvas(
+                        move |bounds, _, _| bounds_cell.set(Some(bounds)),
+                        |_, _, _, _| {},
+                    )
+                    .absolute()
+                    .inset_0(),
+                )
+                .into_any_element()
+        } else {
+            lang_button.into_any_element()
+        };
+        let lang_slot = v_flex().child(lang_control).children(under);
 
         let title_slot = self.render_title_slot(args, window, cx);
         let copy_button = self.render_copy_button(args, cx);

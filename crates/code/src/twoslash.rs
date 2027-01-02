@@ -269,6 +269,7 @@ pub fn parse_code_annotations(
         raw_lines.push(SourceLine {
             start: offset,
             text,
+            visible_len: text.len(),
             directive_only: false,
         });
         offset += raw.len() + 1;
@@ -298,6 +299,9 @@ pub fn parse_code_annotations(
                         deferred_line_tags.push((i + 1, count, tag));
                         continue;
                     }
+                    raw_lines[i].visible_len = trimmed_end
+                        .saturating_sub(line_start)
+                        .min(raw_lines[i].visible_len);
                     parsed.trimmed_in_preview.push((i, trimmed_end));
                     deferred_line_tags.push((i, count, tag));
                 }
@@ -311,6 +315,9 @@ pub fn parse_code_annotations(
                         raw_lines[i].directive_only = true;
                         continue;
                     }
+                    raw_lines[i].visible_len = trimmed_end
+                        .saturating_sub(line_start)
+                        .min(raw_lines[i].visible_len);
                     parsed.trimmed_in_preview.push((i, trimmed_end));
                 }
             }
@@ -450,9 +457,11 @@ pub fn parse_code_annotations(
     for word in &words_to_highlight {
         for line in &raw_lines {
             if !line.directive_only {
-                parsed
-                    .word_highlights
-                    .extend(find_word_ranges(line.text, line.start, word));
+                parsed.word_highlights.extend(find_word_ranges(
+                    visible_slice(line),
+                    line.start,
+                    word,
+                ));
             }
         }
     }
@@ -492,12 +501,11 @@ pub fn parse_code_annotations(
             None => (0..raw_lines.len()).collect(),
         };
         for idx in search_lines {
-            if raw_lines[idx].directive_only {
+            let line = &raw_lines[idx];
+            if line.directive_only {
                 continue;
             }
-            if let Some(range) =
-                find_symbol_in_line(raw_lines[idx].text, raw_lines[idx].start, &symbol)
-            {
+            if let Some(range) = find_symbol_in_line(visible_slice(line), line.start, &symbol) {
                 let next = HoverAnnotation {
                     range: range.clone(),
                     symbol: symbol.clone(),
@@ -516,6 +524,15 @@ pub fn parse_code_annotations(
     }
 
     parsed
+}
+
+fn visible_slice<'a>(line: &SourceLine<'a>) -> &'a str {
+    let end = line.visible_len.min(line.text.len());
+    if line.text.is_char_boundary(end) {
+        &line.text[..end]
+    } else {
+        line.text
+    }
 }
 
 fn upsert_line_tag(lines: &mut Vec<LineMarker>, line: usize, tag: LineTag) {

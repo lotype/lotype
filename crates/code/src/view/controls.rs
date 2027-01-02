@@ -73,7 +73,8 @@ impl CodeState {
                 .document()
                 .block_type(block)
                 .is_ok_and(|kind| kind == block::CODE_BLOCK)
-        }) {
+        }) || self.clear_invalid_hover(&editor_view, cx)
+        {
             editor_view.update(cx, |_, cx| cx.notify());
         }
         if (self.language_menu.is_none() && self.title_form.is_none() && self.hovered.is_none())
@@ -94,6 +95,28 @@ impl CodeState {
         });
     }
 
+    fn clear_invalid_hover(
+        &mut self,
+        editor_view: &Entity<EditorView>,
+        cx: &gpui::Context<Self>,
+    ) -> bool {
+        let Some(active) = &self.hovered else {
+            return false;
+        };
+        let view = editor_view.read(cx);
+        let doc = view.editor().document();
+        let valid = view.ai_state().is_none()
+            && doc
+                .block_type(active.block)
+                .is_ok_and(|kind| kind == block::CODE_BLOCK)
+            && doc.is_twoslash(active.block);
+        if !valid {
+            self.hovered = None;
+            return true;
+        }
+        false
+    }
+
     pub(super) fn reconcile_visible(
         &mut self,
         editor_view: &Entity<EditorView>,
@@ -107,6 +130,7 @@ impl CodeState {
                 .is_ok_and(|kind| kind == block::CODE_BLOCK)
                 && view.text_bounds(block).is_some()
         });
+        changed |= self.clear_invalid_hover(editor_view, cx);
         if let Some(active) = &mut self.hovered {
             let view = editor_view.read(cx);
             match view.range_bounds(active.block, active.hover.range.clone()) {

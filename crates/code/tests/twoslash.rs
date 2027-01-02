@@ -390,3 +390,82 @@ fn greet<'a>(name: &'a str, count: usize) -> &'static str {
         "expected hover for `name` after `'static` lifetime"
     );
 }
+
+#[test]
+fn inference_and_word_highlights_handle_comments_spread_ranges_and_trimmed_tags() {
+    let ts_code = "\
+/*
+const ghost = 1;
+*/
+/** doc */ const shown = 42;
+/** mentions shown and items */
+const items = [\"a\"];
+const copy = [...items]; // [!code word:items]
+function getItems(): string[] { return items; }
+function countNames(list: string[]): number { return list.length; }
+const total = countNames(getItems());";
+    let mut ts_req = lotype_code::AnalysisRequest::new(ts_code);
+    ts_req.language = Some("ts".into());
+    let ts_out = lotype_code::BuiltInAnalyzer::analyze_sync(&ts_req);
+    let sig = |sym: &str| {
+        ts_out
+            .hovers
+            .iter()
+            .find(|h| h.symbol == sym)
+            .map(|h| h.signature.as_str())
+    };
+    assert_eq!(sig("ghost"), None);
+    assert_eq!(sig("shown"), Some("const shown: 42"));
+    assert_eq!(sig("total"), Some("const total: number"));
+    // JSDoc line should not emit hovers for `shown` or `items`.
+    let jsdoc_start = ts_code.find("/** mentions").unwrap();
+    let jsdoc_end = ts_code[jsdoc_start..].find('\n').unwrap() + jsdoc_start;
+    assert!(
+        !ts_out
+            .hovers
+            .iter()
+            .any(|h| h.range.start >= jsdoc_start && h.range.start < jsdoc_end)
+    );
+    // Spread `...items` must receive a hover.
+    let spread_pos = ts_code.find("...items").unwrap() + 3;
+    assert!(
+        ts_out
+            .hovers
+            .iter()
+            .any(|h| h.symbol == "items" && h.range.start == spread_pos)
+    );
+    // `[!code word:items]` must not match inside the stripped trailing comment.
+    let parsed = parse_code_annotations(ts_code, None, true);
+    let comment_pos = ts_code.find("// [!code word:").unwrap();
+    assert!(
+        parsed
+            .word_highlights
+            .iter()
+            .all(|r| r.start < comment_pos || r.start > comment_pos + 25)
+    );
+
+    // Rust range `0..limit` gets a hover on `limit`.
+    let rs_code = "let limit = 10usize;\nfor i in 0..limit {}";
+    let mut rs_req = lotype_code::AnalysisRequest::new(rs_code);
+    rs_req.language = Some("rust".into());
+    let rs_out = lotype_code::BuiltInAnalyzer::analyze_sync(&rs_req);
+    let range_pos = rs_code.find("..limit").unwrap() + 2;
+    assert!(
+        rs_out
+            .hovers
+            .iter()
+            .any(|h| h.symbol == "limit" && h.range.start == range_pos)
+    );
+
+    // Python trailing `#` comments are stripped from return types and hovers.
+    let py_code = "def greet(name: str) -> str: # returns greeting\n    return \"hi\" # fallback";
+    let mut py_req = lotype_code::AnalysisRequest::new(py_code);
+    py_req.language = Some("python".into());
+    let py_out = lotype_code::BuiltInAnalyzer::analyze_sync(&py_req);
+    let greet = py_out
+        .hovers
+        .iter()
+        .find(|h| h.symbol == "greet")
+        .expect("greet hover");
+    assert_eq!(greet.signature, "def greet(name: str) -> str");
+}

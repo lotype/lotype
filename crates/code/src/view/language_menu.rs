@@ -309,20 +309,30 @@ impl CodeState {
                     }
                 }
             })
-            .on_mouse_down_out(move |_: &MouseDownEvent, window, cx| {
-                let closed = state_for_close.update(cx, |state, _| {
-                    if state.language_menu == Some(block_id) {
-                        state.close_language_menu();
-                        true
-                    } else {
-                        false
+            .on_mouse_down_out({
+                let button_bounds = self.language_button_bounds.clone();
+                move |event: &MouseDownEvent, window, cx| {
+                    // Let the language button's own click handler toggle the menu closed.
+                    if button_bounds
+                        .get()
+                        .is_some_and(|bounds| bounds.contains(&event.position))
+                    {
+                        return;
                     }
-                });
-                if closed {
-                    if state_for_close.read(cx).language_focus.is_focused(window) {
-                        window.focus(&editor_for_close.read(cx).focus_handle(cx), cx);
+                    let closed = state_for_close.update(cx, |state, _| {
+                        if state.language_menu == Some(block_id) {
+                            state.close_language_menu();
+                            true
+                        } else {
+                            false
+                        }
+                    });
+                    if closed {
+                        if state_for_close.read(cx).language_focus.is_focused(window) {
+                            window.focus(&editor_for_close.read(cx).focus_handle(cx), cx);
+                        }
+                        editor_for_close.update(cx, |_, cx| cx.notify());
                     }
-                    editor_for_close.update(cx, |_, cx| cx.notify());
                 }
             })
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())

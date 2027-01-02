@@ -5,7 +5,9 @@ mod controls;
 mod header;
 mod language_menu;
 
+use std::cell::Cell;
 use std::collections::HashMap;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -161,6 +163,7 @@ pub(super) struct CodeState {
     builtin_cache: HashMap<BlockId, BuiltinCacheEntry>,
     analyses: HashMap<BlockId, AnalysisCacheEntry>,
     pub(super) language_menu: Option<BlockId>,
+    pub(super) language_button_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     pub(super) language_scroll: ScrollHandle,
     pub(super) language_query: String,
     pub(super) language_highlighted: usize,
@@ -182,6 +185,7 @@ impl CodeState {
             builtin_cache: HashMap::new(),
             analyses: HashMap::new(),
             language_menu: None,
+            language_button_bounds: Rc::new(Cell::new(None)),
             language_scroll: ScrollHandle::new(),
             language_query: String::new(),
             language_highlighted: 0,
@@ -193,6 +197,7 @@ impl CodeState {
 
     pub(super) fn close_language_menu(&mut self) {
         self.language_menu = None;
+        self.language_button_bounds.set(None);
         self.language_query.clear();
         self.language_highlighted = 0;
     }
@@ -211,7 +216,8 @@ impl CodeState {
         let twoslash = doc.is_twoslash(block);
         let fence_lines = doc.code_highlights(block);
         if self.hovered.as_ref().is_some_and(|h| {
-            h.block == block && (!twoslash || h.text != text || h.editing != editing)
+            h.block == block
+                && (!twoslash || h.language != language || h.text != text || h.editing != editing)
         }) {
             self.hovered = None;
         }
@@ -403,6 +409,7 @@ impl CodeState {
 
         let block_id = args.block;
         let twoslash = args.twoslash;
+        let editable = args.editable;
         let language_for_hover = args.language.clone();
         let editor_for_move = args.editor_view.clone();
         let state_for_move = cx.entity();
@@ -417,7 +424,7 @@ impl CodeState {
             .py_2p5()
             .debug_selector(|| "code-body".to_owned())
             .on_mouse_move(move |event: &MouseMoveEvent, window, cx| {
-                if !twoslash {
+                if !twoslash || !editable {
                     return;
                 }
                 let hit = editor_for_move

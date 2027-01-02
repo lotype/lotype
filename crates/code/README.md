@@ -19,8 +19,8 @@ Rich code block metadata, Twoslash annotations, built-in & stdio LSP semantic an
 | Feature | Description |
 | :--- | :--- |
 | *(default)* | Headless metadata, line range & Twoslash parser, `BuiltInAnalyzer`, and `LspAnalyzer` (Rust 1.90+) |
-| `gpui` | `CodeBlocks` / `install` GPUI block view and core Tree-sitter language grammars (Rust 1.98+) |
-| `all-languages` | Every additional Tree-sitter grammar shipped by `gpui-component` (implies `gpui`) |
+| `gpui` | `CodeBlocks` / `install` GPUI block view and all 35 Tree-sitter grammars shipped by `gpui-component` (Rust 1.98+) |
+| `all-languages` | Compatibility alias for `gpui` (kept for callers enabling the full grammar set explicitly) |
 | `test-support` | GPUI view test helpers |
 
 ## Quick Start
