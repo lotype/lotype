@@ -124,7 +124,7 @@ pub(crate) fn replace(
     let insert = &replacement[prefix..replacement.len() - suffix];
     let reference = prefix.min(selected.len().saturating_sub(1));
     let mut offset = 0;
-    let marks = spans
+    let mut marks = spans
         .into_iter()
         .find(|span| {
             offset += span.text.len();
@@ -132,6 +132,12 @@ pub(crate) fn replace(
         })
         .map(|span| span.marks)
         .unwrap_or_default();
+    let schema = doc.schema();
+    marks.retain(|name, value| {
+        schema
+            .mark_spec(name)
+            .is_some_and(|spec| !spec.requires_value() || !matches!(value, lotype_core::Value::Bool(_)))
+    });
     doc.delete_text(block, from..to)?;
     if !insert.is_empty() {
         doc.insert_spans(block, from, &[Span::new(insert, marks)])?;
