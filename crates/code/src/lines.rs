@@ -16,7 +16,9 @@ impl LineRangeSet {
 
     /// Whether `line_index` (0-based) is in the highlighted set.
     pub fn contains_zero_based(&self, line_index: usize) -> bool {
-        self.contains_one_based(line_index + 1)
+        line_index
+            .checked_add(1)
+            .is_some_and(|line| self.contains_one_based(line))
     }
 
     /// Whether the set has no highlighted lines.
@@ -77,4 +79,16 @@ pub fn parse_line_ranges(spec: &str) -> LineRangeSet {
         }
     }
     LineRangeSet { ranges: merged }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn contains_zero_based_handles_usize_max() {
+        let set = parse_line_ranges("1-3");
+        assert!(set.contains_zero_based(0));
+        assert!(!set.contains_zero_based(usize::MAX));
+    }
 }
