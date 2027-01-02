@@ -122,11 +122,19 @@ pub(super) fn parse_fn_decl(
     }
 
     let after_parens = rest[close + 1..].trim().trim_end_matches('{').trim();
-    let explicit_ret = after_parens
-        .strip_prefix(':')
-        .or_else(|| after_parens.strip_prefix("->"))
-        .map(|s| s.trim().trim_end_matches(':').trim().to_owned())
-        .filter(|s| !s.is_empty());
+    let explicit_ret = if family == LangFamily::Go {
+        let ret = after_parens
+            .split_once('{')
+            .map_or(after_parens, |(ret, _)| ret)
+            .trim();
+        (!ret.is_empty()).then(|| ret.to_owned())
+    } else {
+        after_parens
+            .strip_prefix(':')
+            .or_else(|| after_parens.strip_prefix("->"))
+            .map(|s| s.trim().trim_end_matches(':').trim().to_owned())
+            .filter(|s| !s.is_empty())
+    };
 
     let ret_ty = explicit_ret.or_else(|| {
         for body_line in lines.iter().skip(line_idx + 1).take(12) {
@@ -145,11 +153,13 @@ pub(super) fn parse_fn_decl(
 
     let ret_display = ret_ty.clone().unwrap_or_else(|| match family {
         LangFamily::Rust => "()".to_owned(),
+        LangFamily::Go => String::new(),
         _ => "void".to_owned(),
     });
     let sig = match family {
         LangFamily::Rust => format!("fn {raw_name}({params_str}) -> {ret_display}"),
         LangFamily::Python => format!("def {raw_name}({params_str}) -> {ret_display}"),
+        LangFamily::Go if ret_display.is_empty() => format!("func {raw_name}({params_str})"),
         LangFamily::Go => format!("func {raw_name}({params_str}) {ret_display}"),
         _ => format!("{kw} {raw_name}({params_str}): {ret_display}"),
     };
@@ -234,7 +244,7 @@ pub(super) fn parse_var_decl(
     let final_ty = explicit_ty
         .or(inferred_rhs)
         .unwrap_or_else(|| "unknown".to_owned());
-    let return_type = final_ty.rsplit_once("=>").map(|(_, r)| r.trim().to_owned());
+    let return_type = top_level_fn_return(&final_ty).map(str::to_owned);
     let kind = if return_type.is_some() {
         CompletionKind::Function
     } else {
@@ -407,4 +417,76 @@ fn find_top_level_assignment_eq(family: LangFamily, input: &str) -> Option<usize
         }
     }
     None
+}
+
+fn top_level_fn_return(ty: &str) -> Option<&str> {
+    let (mut paren, mut bracket, mut brace) = (0usize, 0usize, 0usize);
+    let mut quote: Option<char> = None;
+    let mut chars = ty.char_indices().peekable();
+    while let Some((idx, ch)) = chars.next() {
+        if let Some(q) = quote {
+            if ch == '\\' {
+                let _ = chars.next();
+            } else if ch == q {
+                quote = None;
+            }
+            continue;
+        }
+        match ch {
+            '"' | '\'' | '`' => quote = Some(ch),
+            '(' => paren += 1,
+            ')' => paren = paren.saturating_sub(1),
+            '[' => bracket += 1,
+            ']' => bracket = bracket.saturating_sub(1),
+            '{' => brace += 1,
+            '}' => brace = brace.saturating_sub(1),
+            '=' if paren == 0
+                && bracket == 0
+                && brace == 0
+                && chars.peek().is_some_and(|&(_, next)| next == '>') =>
+            {
+                return Some(ty[idx + 2..].trim());
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn go_fn_decl_and_nested_arrow_var_decl_parse_accurately() {
+        let mut symbols = HashMap::new();
+        let line = "func add(a int, b int) int { return a + b }";
+        parse_fn_decl(LangFamily::Go, line, &[line], 0, &None, &mut symbols);
+        assert_eq!(
+            symbols["add"].signature,
+            "func add(a int, b int) int"
+        );
+        assert_eq!(symbols["add"].return_type.as_deref(), Some("int"));
+
+        let mut void_syms = HashMap::new();
+        let vline = "func run() { }";
+        parse_fn_decl(LangFamily::Go, vline, &[vline], 0, &None, &mut void_syms);
+        assert_eq!(void_syms["run"].signature, "func run()");
+
+        let mut var_syms = HashMap::new();
+        let mut diags = Vec::new();
+        let decl = "const cfg: { onDone: (ok: boolean) => void } = init();";
+        parse_var_decl(
+            LangFamily::TsJs,
+            decl,
+            decl,
+            0,
+            0,
+            &None,
+            &mut var_syms,
+            &mut diags,
+        );
+        assert_eq!(var_syms["cfg"].kind, CompletionKind::Variable);
+        assert_eq!(var_syms["cfg"].return_type, None);
+    }
 }
