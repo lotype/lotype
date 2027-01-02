@@ -51,6 +51,39 @@ pub fn router<A: Authorizer, S: DocStore>(authorizer: A, store: S) -> Router {
         .with_state(Arc::new(relay))
 }
 
+fn bearer_token(headers: &HeaderMap) -> Option<&str> {
+    let mut values = headers.get_all(AUTHORIZATION).iter();
+    let raw = values.next()?.to_str().ok()?;
+    if values.next().is_some() {
+        return None;
+    }
+    let (scheme, token) = raw.split_once(' ')?;
+    scheme
+        .eq_ignore_ascii_case("Bearer")
+        .then_some(token)
+        .filter(|token| !token.is_empty())
+}
+
+fn negotiate_protocol(headers: &HeaderMap) -> Result<bool, StatusCode> {
+    let mut seen = false;
+    for raw in headers.get_all(SYNC_PROTOCOL_HEADER) {
+        seen = true;
+        let parsed = raw.to_str().ok().and_then(|v| v.trim().parse::<u16>().ok());
+        if parsed != Some(SYNC_PROTOCOL_VERSION) {
+            return Err(StatusCode::UPGRADE_REQUIRED);
+        }
+    }
+    Ok(seen)
+}
+
+fn has_capability(headers: &HeaderMap, capability: &str) -> bool {
+    headers
+        .get_all(SYNC_CAPABILITIES_HEADER)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .any(|v| header_has_capability(v, capability))
+}
+
 async fn connect<A: Authorizer, S: DocStore>(
     State(relay): State<Arc<Relay<A, S>>>,
     Path(doc): Path<String>,
@@ -58,31 +91,18 @@ async fn connect<A: Authorizer, S: DocStore>(
     upgrade: WebSocketUpgrade,
 ) -> Response {
     let doc = DocId::new(doc);
-    let token = headers.get(AUTHORIZATION).and_then(|value| {
-        let value = value.to_str().ok()?;
-        value.strip_prefix("Bearer ")
-    });
-    let access = match token {
+    let access = match bearer_token(&headers) {
         Some(token) => relay.authorizer.authorize(token, &doc).await,
         None => Err(crate::AuthError),
     };
     let Ok(access) = access else {
         return StatusCode::UNAUTHORIZED.into_response();
     };
-    let negotiated_protocol = match headers.get(SYNC_PROTOCOL_HEADER) {
-        Some(raw) => {
-            let parsed = raw.to_str().ok().and_then(|v| v.trim().parse::<u16>().ok());
-            if parsed != Some(SYNC_PROTOCOL_VERSION) {
-                return StatusCode::UPGRADE_REQUIRED.into_response();
-            }
-            true
-        }
-        None => false,
+    let negotiated_protocol = match negotiate_protocol(&headers) {
+        Ok(negotiated) => negotiated,
+        Err(status) => return status.into_response(),
     };
-    let schema_manifest = headers
-        .get(SYNC_CAPABILITIES_HEADER)
-        .and_then(|v| v.to_str().ok())
-        .is_some_and(|v| header_has_capability(v, SYNC_CAP_SCHEMA_MANIFEST));
+    let schema_manifest = has_capability(&headers, SYNC_CAP_SCHEMA_MANIFEST);
 
     let Ok(room) = relay.rooms.join(&relay.store, &doc).await else {
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();

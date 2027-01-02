@@ -322,6 +322,80 @@ async fn unsupported_protocol_header_is_rejected_with_426() {
     }
 }
 
+#[tokio::test]
+async fn handshake_handles_case_insensitive_bearer_and_multi_value_headers() {
+    use lotype_core::{
+        SYNC_CAP_SCHEMA_MANIFEST, SYNC_CAPABILITIES_HEADER, SYNC_PROTOCOL_HEADER,
+        SYNC_PROTOCOL_VERSION,
+    };
+    use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+
+    let address = relay(store()).await;
+    let base_req = || {
+        format!("ws://{address}/docs/notes")
+            .into_client_request()
+            .unwrap()
+    };
+
+    // Lowercase Bearer scheme and split capability headers succeed.
+    let mut req = base_req();
+    req.headers_mut()
+        .insert("Authorization", "bearer writer".parse().unwrap());
+    req.headers_mut()
+        .append(SYNC_CAPABILITIES_HEADER, "other-cap".parse().unwrap());
+    req.headers_mut().append(
+        SYNC_CAPABILITIES_HEADER,
+        SYNC_CAP_SCHEMA_MANIFEST.parse().unwrap(),
+    );
+    let (_socket, resp) = connect_async(req).await.unwrap();
+    assert_eq!(
+        resp.headers()
+            .get(SYNC_CAPABILITIES_HEADER)
+            .and_then(|v| v.to_str().ok()),
+        Some(SYNC_CAP_SCHEMA_MANIFEST)
+    );
+
+    // Duplicate Authorization headers are rejected with 401.
+    let mut dup_auth = base_req();
+    dup_auth
+        .headers_mut()
+        .append("Authorization", "Bearer writer".parse().unwrap());
+    dup_auth
+        .headers_mut()
+        .append("Authorization", "Bearer reader".parse().unwrap());
+    match connect_async(dup_auth).await {
+        Err(Error::Http(response)) => assert_eq!(response.status(), 401),
+        other => panic!("expected 401 Unauthorized, got: {other:?}"),
+    }
+
+    // Empty Bearer token is rejected with 401.
+    let mut empty_bearer = base_req();
+    empty_bearer
+        .headers_mut()
+        .insert("Authorization", "Bearer ".parse().unwrap());
+    match connect_async(empty_bearer).await {
+        Err(Error::Http(response)) => assert_eq!(response.status(), 401),
+        other => panic!("expected 401 Unauthorized, got: {other:?}"),
+    }
+
+    // Conflicting duplicate protocol headers are rejected with 426.
+    let mut dup_proto = base_req();
+    dup_proto
+        .headers_mut()
+        .insert("Authorization", "Bearer writer".parse().unwrap());
+    dup_proto.headers_mut().append(
+        SYNC_PROTOCOL_HEADER,
+        SYNC_PROTOCOL_VERSION.to_string().parse().unwrap(),
+    );
+    dup_proto
+        .headers_mut()
+        .append(SYNC_PROTOCOL_HEADER, "99".parse().unwrap());
+    match connect_async(dup_proto).await {
+        Err(Error::Http(response)) => assert_eq!(response.status(), 426),
+        other => panic!("expected 426 Upgrade Required, got: {other:?}"),
+    }
+}
+
 async fn connect_manifest_peer(
     address: std::net::SocketAddr,
     token: &str,
