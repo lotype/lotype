@@ -287,3 +287,34 @@ fn empty_update_on_non_text_block_reports_removed_change() {
     );
     assert_eq!(main.document().blocks(), [before, after]);
 }
+
+#[test]
+fn late_tool_call_name_is_populated_from_later_delta() {
+    let mut main = editor(blocks![p!["old"]]);
+    let target = main.document().blocks()[0];
+    let mut session = writing(&main);
+    session
+        .feed(LlmEvent::ToolCallDelta {
+            id: "call_0".into(),
+            name: String::new(),
+            args_delta: String::new(),
+        })
+        .unwrap();
+    session
+        .feed(LlmEvent::ToolCallDelta {
+            id: "call_0".into(),
+            name: "update".into(),
+            args_delta: json!({"id": target.to_string(), "block": "new"}).to_string(),
+        })
+        .unwrap();
+    session.feed(LlmEvent::Done).unwrap();
+    assert_eq!(session.refused(), 0);
+    assert_eq!(
+        session.accept(&mut main).unwrap(),
+        Accepted {
+            applied: 1,
+            skipped: 0
+        }
+    );
+    assert_eq!(main.document().plain_text(target).unwrap(), "new");
+}

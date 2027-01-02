@@ -262,13 +262,15 @@ impl AiSession {
                 if self.call.as_ref().is_some_and(|call| call.id != id) {
                     self.end_call()?;
                 }
-                let (args, made) = (String::new(), None);
                 let call = self.call.get_or_insert(Call {
                     id,
-                    name,
-                    args,
-                    made,
+                    name: String::new(),
+                    args: String::new(),
+                    made: None,
                 });
+                if call.name.is_empty() && !name.is_empty() {
+                    call.name = name;
+                }
                 call.args.push_str(&args_delta);
                 self.write(false)?;
             }
