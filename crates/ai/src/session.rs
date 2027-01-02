@@ -458,7 +458,9 @@ impl AiSession {
             added.extend(effect.made.iter().copied());
             match op {
                 Op::Update { block, .. } | Op::ReplaceSelectedText { block, .. } => {
-                    if effect.made.is_empty() {
+                    if effect.made.is_empty()
+                        && !matches!(effect.location, EditLocation::Removal(_))
+                    {
                         updated.insert(*block);
                     } else {
                         removed.push(*block);

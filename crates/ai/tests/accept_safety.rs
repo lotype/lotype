@@ -262,3 +262,28 @@ fn refusing_a_tool_argument_does_not_end_the_session() {
     assert_eq!(session.refused(), 1);
     assert_eq!(main.document().plain_text(target).unwrap(), "new");
 }
+
+#[test]
+fn empty_update_on_non_text_block_reports_removed_change() {
+    use lotype_ai::Change;
+
+    let mut main = editor(blocks![p!["before"], block("divider", vec![]), p!["after"]]);
+    let [before, divider, after]: [BlockId; 3] = main.document().blocks().try_into().unwrap();
+    let mut session = writing(&main);
+    call(
+        &mut session,
+        "update",
+        json!({"id": divider.to_string(), "block": ""}),
+    );
+    session.feed(LlmEvent::Done).unwrap();
+    assert_eq!(session.state(), &AiState::Reviewing);
+    assert_eq!(session.changes(), [Change::Removed(divider)]);
+    assert_eq!(
+        session.accept(&mut main).unwrap(),
+        Accepted {
+            applied: 1,
+            skipped: 0
+        }
+    );
+    assert_eq!(main.document().blocks(), [before, after]);
+}
