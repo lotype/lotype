@@ -183,31 +183,12 @@ impl Editor {
                 Ok(true)
             }
             Some(Selection::Blocks(blocks)) => {
-                let Some(&after) = blocks.last() else {
-                    return Ok(false);
-                };
-                if blocks.iter().any(|block| self.doc.is_table_part(*block)) {
+                if blocks.is_empty() || blocks.iter().any(|block| self.doc.is_table_part(*block)) {
                     return Ok(false);
                 }
                 let mut pasted = Document::new(self.doc.schema().clone());
                 pasted.insert_markdown(None, 0, text)?;
-                self.apply(|doc, _| {
-                    let parent = doc.parent(after)?;
-                    let index = doc.index_of(after)? + 1;
-                    let inserted = doc.insert_document(parent, index, &pasted)?;
-                    for block in &inserted {
-                        if doc.spec(*block)?.is_top_level() {
-                            doc.lift_to_top(*block)?;
-                        }
-                    }
-                    let next = if inserted.is_empty() {
-                        Selection::Blocks(blocks)
-                    } else {
-                        Selection::Blocks(inserted)
-                    };
-                    Ok(Some(next))
-                })?;
-                Ok(true)
+                self.paste_after_blocks(blocks, &pasted)
             }
             _ => Ok(false),
         }

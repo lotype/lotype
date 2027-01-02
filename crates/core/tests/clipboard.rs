@@ -257,3 +257,32 @@ fn a_slice_of_blocks_holds_them_whole_and_each_once() {
         blocks![p!["one", bullet!["child"]], divider!(), p!["two"]],
     );
 }
+
+#[test]
+fn paste_document_on_block_selection_preserves_attributes() {
+    let styled = block("paragraph", vec!["copied".into()])
+        .attr("text_color", "blue")
+        .attr("text_alignment", "center");
+    let (copied, _) = build(vec![styled]);
+    let mut ed = editor(blocks![p!["first"], p!["second"]]);
+    let first = ed.document().blocks()[0];
+    ed.set_selection(Some(Selection::Blocks(vec![first])))
+        .unwrap();
+    ed.paste_document(&copied).unwrap();
+
+    let doc = ed.document();
+    let ids = doc.blocks();
+    assert_eq!(ids.len(), 3);
+    assert_eq!(doc.text(ids[0]).unwrap(), "first");
+    assert_eq!(doc.text(ids[1]).unwrap(), "copied");
+    assert_eq!(doc.text(ids[2]).unwrap(), "second");
+    assert_eq!(
+        doc.attr(ids[1], "text_color").unwrap(),
+        Some("blue".into())
+    );
+    assert_eq!(
+        doc.attr(ids[1], "text_alignment").unwrap(),
+        Some("center".into())
+    );
+    assert_eq!(ed.selection(), Some(&Selection::Blocks(vec![ids[1]])));
+}
