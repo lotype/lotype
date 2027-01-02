@@ -162,6 +162,9 @@ impl CodeState {
                             .on_click(move |_: &ClickEvent, window, cx| {
                                 state.update(cx, |state, _| state.close_language_menu());
                                 view.update(cx, |view, cx| {
+                                    if view.ai_state().is_some() {
+                                        return;
+                                    }
                                     let _ = view.update_editor(cx, |editor| {
                                         editor.set_code_language(block_id, chosen)
                                     });
@@ -283,6 +286,9 @@ impl CodeState {
                         if let Some(chosen) = chosen {
                             state_for_keys.update(cx, |state, _| state.close_language_menu());
                             editor_for_keys.update(cx, |view, cx| {
+                                if view.ai_state().is_some() {
+                                    return;
+                                }
                                 let _ = view.update_editor(cx, |editor| {
                                     editor.set_code_language(block_id, chosen)
                                 });
