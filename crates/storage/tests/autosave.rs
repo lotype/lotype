@@ -503,3 +503,30 @@ async fn mid_flight_edit_after_max_retries_resets_backoff_and_saves() {
     assert_document(&restored, None, blocks![p!["first second"]]);
     saver.shutdown().await.unwrap();
 }
+
+#[tokio::test(start_paused = true)]
+async fn dropping_manual_autosaver_flushes_pending_updates() {
+    let store = InstrumentedStore::in_memory();
+    let doc_id = DocId::new("drop-manual");
+    let manual_cfg = AutoSaveConfig::new(Duration::MAX).with_max_wait(None);
+
+    let mut doc = Document::new(Schema::builtin());
+    let para = doc.insert_block(None, 0, block::PARAGRAPH).unwrap();
+    doc.insert_text(para, 0, "saved on drop").unwrap();
+
+    let saver = AutoSaver::for_new(store.clone(), doc_id.clone(), manual_cfg);
+    assert!(saver.record(&doc).unwrap());
+    // Dropping without calling `shutdown()` must still flush pending updates.
+    drop(saver);
+    for _ in 0..16 {
+        settle_tasks().await;
+        if store.writes() >= 1 {
+            break;
+        }
+        tokio::time::advance(Duration::from_millis(10)).await;
+    }
+
+    let restored =
+        restore_with_schema(Schema::builtin(), store.load(&doc_id).await.unwrap()).unwrap();
+    assert_document(&restored, None, blocks![p!["saved on drop"]]);
+}
