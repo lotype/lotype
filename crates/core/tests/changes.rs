@@ -5,17 +5,11 @@ use lotype_core::test_support::{build, editor};
 use lotype_core::{BlockId, Changes, Document, Editor, Error, Schema, Selection, blocks, p};
 
 fn only(blocks: &[BlockId]) -> Changes {
-    Changes {
-        blocks: blocks.iter().copied().collect(),
-        ..Changes::default()
-    }
+    Changes::new(blocks.iter().copied().collect(), false, false)
 }
 
 fn structure(blocks: &[BlockId]) -> Changes {
-    Changes {
-        structure: true,
-        ..only(blocks)
-    }
+    Changes::new(blocks.iter().copied().collect(), true, false)
 }
 
 /// Another peer that starts from `doc` as it is now.

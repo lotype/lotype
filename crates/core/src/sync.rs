@@ -15,6 +15,7 @@ use crate::{Error, Result, Version};
 /// An `Update` is only bytes here. See [`Document::import`](crate::Document::import)
 /// for what one from a peer that is not trusted can do.
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub enum SyncMessage {
     /// How much of the document the sender has. The answer is an `Update`
     /// of what it lacks.

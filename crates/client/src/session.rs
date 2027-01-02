@@ -432,7 +432,8 @@ fn handle_binary(
         SyncMessage::Version(version) => ClientEvent::ServerVersion(version),
         SyncMessage::Update(update) => ClientEvent::RemoteUpdate(update),
         SyncMessage::Presence(presence) => ClientEvent::RemotePresence(presence),
-        SyncMessage::Part(_) => return BinaryOutcome::Continue,
+        // SyncMessage::Part(_) is joined above; ignore unknown future variants.
+        _ => return BinaryOutcome::Continue,
     };
     if events.send(event).is_ok() {
         BinaryOutcome::Continue

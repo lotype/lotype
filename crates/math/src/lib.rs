@@ -63,21 +63,10 @@ pub fn extend_schema(schema: Schema) -> Schema {
 
 /// Slash menu entry that inserts a display equation block (`/math`, `/equation`).
 pub fn slash_item() -> SlashItem {
-    SlashItem {
-        key: BLOCK_TYPE.to_owned(),
-        title: "Equation".to_owned(),
-        subtext: "Display LaTeX equation block".to_owned(),
-        group: "Advanced".to_owned(),
-        aliases: vec![
-            "math".to_owned(),
-            "latex".to_owned(),
-            "katex".to_owned(),
-            "formula".to_owned(),
-            "tex".to_owned(),
-        ],
-        block_type: BLOCK_TYPE.to_owned(),
-        attrs: Vec::new(),
-    }
+    SlashItem::new(BLOCK_TYPE, "Equation", BLOCK_TYPE)
+        .with_subtext("Display LaTeX equation block")
+        .with_group("Advanced")
+        .with_aliases(["math", "latex", "katex", "formula", "tex"])
 }
 
 /// Builds an inline equation [`Atom`] holding `tex`.

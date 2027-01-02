@@ -311,13 +311,13 @@ impl EditorView {
                     Selection::Cells { anchor, head } => {
                         let rects = self.peer_cell_rects(*anchor, *head);
                         let outline = union_bounds(&rects)?;
-                        let frame = frame_edges(outline);
                         PeerOverlayKind::Cells {
                             rects,
-                            frame,
+                            frame: frame_edges(outline),
                             outline,
                         }
                     }
+                    _ => return None,
                 };
                 Some(PeerOverlay {
                     #[cfg(any(test, feature = "test-support"))]

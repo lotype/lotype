@@ -38,7 +38,7 @@ impl DocumentState {
                 let shown = chosen.iter().filter(|block| at(block).is_some());
                 selected = shown.copied().collect();
             }
-            Some(Selection::Cells { .. }) | None => {}
+            _ => {}
         }
         let cursor = cursor.filter(|block| at(block).is_some());
         Self {

@@ -203,15 +203,9 @@ fn accept_slash_item_for_top_level_void_block_in_alert_uses_post_lift_parent() {
     let mut ed = Editor::new(doc);
     ed.set_selection(Some(Selection::caret(Pos::new(p_id, 4))))
         .unwrap();
-    let item = SlashItem {
-        key: "banner".into(),
-        title: "Banner".into(),
-        subtext: "Banner block".into(),
-        group: "Blocks".into(),
-        aliases: vec![],
-        block_type: "banner".into(),
-        attrs: vec![],
-    };
+    let item = SlashItem::new("banner", "Banner", "banner")
+        .with_subtext("Banner block")
+        .with_group("Blocks");
     ed.accept_slash_item(&item).unwrap();
     let blocks = ed.document().blocks();
     assert_eq!(blocks.len(), 2);

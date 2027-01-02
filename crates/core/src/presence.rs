@@ -22,6 +22,7 @@ const NAME_CHARS: usize = 64;
 /// Another peer in the document, as it published itself. All of it is the
 /// peer's word, and no more to be trusted than the peer.
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub struct Collaborator {
     /// The peer the presence came under: its id in the document between
     /// two peers, and the number a relay gave its connection through one.

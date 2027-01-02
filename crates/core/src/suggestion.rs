@@ -10,6 +10,7 @@ use crate::{
 /// An entry of the slash menu: a block to insert. A paragraph is none: it
 /// is what typing in an empty block makes already.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct SlashItem {
     /// A stable name, for a view to pick an icon or a translation by.
     pub key: String,
@@ -35,21 +36,57 @@ fn item(
     aliases: &[&str],
     block_type: &str,
 ) -> SlashItem {
-    SlashItem {
-        key: key.to_owned(),
-        title: title.to_owned(),
-        subtext: subtext.to_owned(),
-        group: group.to_owned(),
-        aliases: aliases.iter().map(|alias| (*alias).to_owned()).collect(),
-        block_type: block_type.to_owned(),
-        attrs: Vec::new(),
-    }
+    SlashItem::new(key, title, block_type)
+        .with_subtext(subtext)
+        .with_group(group)
+        .with_aliases(aliases.iter().copied())
 }
 
 impl SlashItem {
-    fn with(mut self, key: &str, value: impl Into<Value>) -> Self {
-        self.attrs.push((key.to_owned(), value.into()));
+    /// Creates a slash menu item inserting `block_type` with no extra
+    /// subtext, group, aliases, or attributes.
+    pub fn new(
+        key: impl Into<String>,
+        title: impl Into<String>,
+        block_type: impl Into<String>,
+    ) -> Self {
+        Self {
+            key: key.into(),
+            title: title.into(),
+            subtext: String::new(),
+            group: String::new(),
+            aliases: Vec::new(),
+            block_type: block_type.into(),
+            attrs: Vec::new(),
+        }
+    }
+
+    /// Sets the short description displayed beneath the title.
+    pub fn with_subtext(mut self, subtext: impl Into<String>) -> Self {
+        self.subtext = subtext.into();
         self
+    }
+
+    /// Sets the menu group heading for this item.
+    pub fn with_group(mut self, group: impl Into<String>) -> Self {
+        self.group = group.into();
+        self
+    }
+
+    /// Replaces the search aliases used by [`filter_slash_items`].
+    pub fn with_aliases<S: Into<String>>(mut self, aliases: impl IntoIterator<Item = S>) -> Self {
+        self.aliases = aliases.into_iter().map(Into::into).collect();
+        self
+    }
+
+    /// Appends an initial attribute for the inserted block.
+    pub fn with_attr(mut self, key: impl Into<String>, value: impl Into<Value>) -> Self {
+        self.attrs.push((key.into(), value.into()));
+        self
+    }
+
+    fn with(self, key: &str, value: impl Into<Value>) -> Self {
+        self.with_attr(key, value)
     }
 
     /// Whether `block` is of this entry's type, with its attributes: a

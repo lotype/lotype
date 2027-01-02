@@ -82,6 +82,12 @@ impl Document {
     }
 
     /// Inserts text carrying exactly the given marks, whatever the marks around `offset`.
+    ///
+    /// This method is strict: it returns [`Error::UnknownMark`],
+    /// [`Error::MarkValueRequired`], or [`Error::UnknownAtom`] if any span
+    /// carries a mark or atom rejected by this document's schema. Higher-level
+    /// [`Editor`](crate::Editor) helpers (such as paste and inline atom edits)
+    /// filter out foreign or legacy marks before inserting.
     pub fn insert_spans(&mut self, block: BlockId, offset: usize, spans: &[Span]) -> Result<()> {
         let text = self.editable(block)?;
         let index = unicode_offset(&text, offset)?;

@@ -1,7 +1,7 @@
 use crate::{BlockId, Document, Result};
 
 /// A place in a block's text. `offset` is in UTF-8 bytes.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Pos {
     /// The block the position is in.
     pub block: BlockId,
@@ -17,6 +17,7 @@ impl Pos {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 /// What is selected in a document.
 pub enum Selection {
     /// `anchor` is where the selection started and `head` is where the cursor is.
