@@ -138,6 +138,12 @@ impl DocStore for SqliteStore {
     }
 }
 
+fn read_rows(db: &Connection, doc: &str) -> Result<Vec<Vec<u8>>, rusqlite::Error> {
+    db.prepare("SELECT bytes FROM lotype_updates WHERE doc = ?1 ORDER BY id")?
+        .query_map([doc], |row| row.get(0))?
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use std::future::poll_fn;
@@ -223,6 +229,70 @@ mod tests {
             // Empty replacement removes all stored rows for the doc.
             store.replace_parts(&doc, &[]).await.unwrap();
             assert!(store.load(&doc).await.unwrap().is_empty());
+        });
+    }
+
+    #[test]
+    fn load_skips_rewrite_when_already_compacted_and_reads_single_row_in_query_only_mode() {
+        use lotype_core::test_support::build;
+        use lotype_core::{blocks, p};
+
+        use crate::{DocId, DocStore};
+
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let store = SqliteStore::open(":memory:").unwrap();
+            let single = DocId::new("single");
+            let (mut doc, _) = build(blocks![p!["base"]]);
+            let snap = doc.export_snapshot().unwrap();
+            store.append_update(&single, &snap).await.unwrap();
+
+            // Single-row load must succeed even when SQLite forbids writes.
+            store
+                .0
+                .lock()
+                .await
+                .execute_batch("PRAGMA query_only = ON;")
+                .unwrap();
+            assert_eq!(store.load(&single).await.unwrap(), vec![snap]);
+            store
+                .0
+                .lock()
+                .await
+                .execute_batch("PRAGMA query_only = OFF;")
+                .unwrap();
+
+            // `[snapshot, waiting]` rows that merge to identical bytes must not be rewritten.
+            let waiting_id = DocId::new("waiting");
+            let block = doc.blocks()[0];
+            doc.insert_text(block, 4, " one").unwrap();
+            let v1 = doc.version();
+            doc.insert_text(block, 8, " two").unwrap();
+            let second = doc.export_updates(&v1).unwrap();
+            let (base, _) = build(blocks![p!["base"]]);
+            store
+                .replace_parts(&waiting_id, &[base.export_snapshot().unwrap(), second])
+                .await
+                .unwrap();
+            let merged_once = store.load(&waiting_id).await.unwrap();
+            assert_eq!(merged_once.len(), 2);
+
+            let row_ids = |conn: &rusqlite::Connection| -> Vec<i64> {
+                conn.prepare("SELECT id FROM lotype_updates WHERE doc = ?1 ORDER BY id")
+                    .unwrap()
+                    .query_map([waiting_id.as_str()], |r| r.get(0))
+                    .unwrap()
+                    .collect::<Result<_, _>>()
+                    .unwrap()
+            };
+            let ids_before = row_ids(&*store.0.lock().await);
+            let merged_twice = store.load(&waiting_id).await.unwrap();
+            let ids_after = row_ids(&*store.0.lock().await);
+            assert_eq!(merged_twice, merged_once);
+            assert_eq!(ids_after, ids_before);
         });
     }
 }
