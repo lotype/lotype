@@ -108,6 +108,9 @@ pub struct ParsedCode {
     /// Symbol hover entries.
     pub hovers: Vec<HoverAnnotation>,
     /// Twoslash cut divider lines (`(line_index, kind)`).
+    ///
+    /// Call [`Self::rebuild_cut_mask`] after mutating this field directly so
+    /// [`Self::is_cut_line`] reflects the updated dividers.
     pub cuts: Vec<(usize, CutKind)>,
     /// Virtual files declared with `// @filename: ...`.
     pub files: Vec<VirtualFile>,
@@ -148,6 +151,11 @@ impl ParsedCode {
                 receiver: comp.receiver.clone(),
             })
             .collect()
+    }
+
+    /// Recomputes the internal cut mask from [`Self::cuts`] for a block with `total_lines`.
+    pub fn rebuild_cut_mask(&mut self, total_lines: usize) {
+        self.cut_mask = build_cut_mask(total_lines, &self.cuts);
     }
 
     /// Whether `line` lies inside a `---cut---` hidden section.
@@ -557,7 +565,7 @@ pub fn clean_copy_text(code: &str, twoslash: bool) -> String {
     let parsed = parse_code_annotations(code, None, twoslash);
     let mut out = Vec::new();
     for (idx, raw) in code.split('\n').enumerate() {
-        if parsed.hidden_in_preview.contains(&idx) {
+        if parsed.hidden_in_preview.binary_search(&idx).is_ok() {
             continue;
         }
         let line = raw.strip_suffix('\r').unwrap_or(raw);
