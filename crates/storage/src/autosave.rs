@@ -165,6 +165,11 @@ impl AutoSaver {
     }
 
     /// Starts an [`AutoSaver`] for a document already restored from `store`.
+    ///
+    /// # Panics
+    ///
+    /// Panics if called outside the context of a Tokio runtime because it spawns
+    /// a background worker via [`tokio::spawn`].
     pub fn for_loaded<S: DocStore>(
         store: S,
         doc_id: DocId,
@@ -187,11 +192,21 @@ impl AutoSaver {
     }
 
     /// Starts an [`AutoSaver`] for a brand-new document with nothing stored yet.
+    ///
+    /// # Panics
+    ///
+    /// Panics if called outside the context of a Tokio runtime because it spawns
+    /// a background worker via [`tokio::spawn`].
     pub fn for_new<S: DocStore>(store: S, doc_id: DocId, config: AutoSaveConfig) -> Self {
         Self::new(store, doc_id, Version::default(), config)
     }
 
     /// Starts an [`AutoSaver`] assuming `saved_version` is already persisted.
+    ///
+    /// # Panics
+    ///
+    /// Panics if called outside the context of a Tokio runtime because it spawns
+    /// a background worker via [`tokio::spawn`].
     pub fn new<S: DocStore>(
         store: S,
         doc_id: DocId,
