@@ -262,7 +262,7 @@ fn open_title_editor(
             .default_value(initial_value)
     });
     window.focus(&input.read(cx).focus_handle(cx), cx);
-    let view_for_sub = editor_view.clone();
+    let view_for_sub = editor_view.downgrade();
     state_entity.update(cx, |state, cx| {
         state.ensure_observers(editor_view, window, cx);
         state.close_language_menu();
@@ -277,8 +277,9 @@ fn open_title_editor(
                             .as_ref()
                             .is_some_and(|form| form.block == block_id)
                             && let Some(form) = state.title_form.take()
+                            && let Some(view) = view_for_sub.upgrade()
                         {
-                            commit_title_form(form, &view_for_sub, true, false, window, cx);
+                            commit_title_form(form, &view, true, false, window, cx);
                         }
                     }
                     InputEvent::Blur => {
@@ -290,8 +291,9 @@ fn open_title_editor(
                             .as_ref()
                             .is_some_and(|form| form.block == block_id)
                             && let Some(form) = state.title_form.take()
+                            && let Some(view) = view_for_sub.upgrade()
                         {
-                            commit_title_form(form, &view_for_sub, false, true, window, cx);
+                            commit_title_form(form, &view, false, true, window, cx);
                         }
                     }
                     _ => {}
