@@ -114,43 +114,6 @@ pub(crate) async fn run(
         });
         let _ = events.send(ClientEvent::Status(SyncStatus::Connected));
 
-        if schema_manifest
-            && let Some(manifest) = &config.manifest
-            && let Ok(frame) = manifest.encode_frame()
-        {
-            match send_frame(
-                &mut socket,
-                Message::Binary(frame.into()),
-                config.send_timeout,
-                &mut disconnect,
-            )
-            .await
-            {
-                SendOutcome::Sent => {}
-                SendOutcome::Disconnected => {
-                    let _ = tokio::time::timeout(config.send_timeout, socket.close(None)).await;
-                    let _ = events.send(ClientEvent::Status(SyncStatus::Disconnected));
-                    return;
-                }
-                SendOutcome::Failed => {
-                    let _ = events.send(ClientEvent::Error("failed to send manifest frame".into()));
-                    if !wait_backoff(
-                        &config,
-                        &mut attempt,
-                        &mut commands,
-                        &mut disconnect,
-                        &mut pending,
-                        &events,
-                    )
-                    .await
-                    {
-                        return;
-                    }
-                    continue;
-                }
-            }
-        }
-
         match drive_socket(
             &mut socket,
             &config,
@@ -197,6 +160,7 @@ enum SessionExit {
 
 enum BinaryOutcome {
     Continue,
+    ServerVersion,
     ProtocolError,
     ChannelClosed,
 }
@@ -290,6 +254,7 @@ where
     }
 
     let mut parts = SyncParts::default();
+    let mut pending_manifest = schema_manifest.then_some(config.manifest.as_ref()).flatten();
     loop {
         tokio::select! {
             _ = wait_disconnect(disconnect) => return SessionExit::Disconnected,
@@ -316,6 +281,38 @@ where
                 Some(Ok(Message::Binary(bytes))) => {
                     match handle_binary(&bytes, schema_manifest, config.max_update_bytes, &mut parts, events) {
                         BinaryOutcome::Continue => {}
+                        BinaryOutcome::ServerVersion => {
+                            if let Some(manifest) = pending_manifest.take() {
+                                match manifest.encode_frame() {
+                                    Ok(frame) => {
+                                        match send_frame(
+                                            socket,
+                                            Message::Binary(frame.into()),
+                                            config.send_timeout,
+                                            disconnect,
+                                        )
+                                        .await
+                                        {
+                                            SendOutcome::Sent => {}
+                                            SendOutcome::Disconnected => {
+                                                return SessionExit::Disconnected;
+                                            }
+                                            SendOutcome::Failed => {
+                                                let _ = events.send(ClientEvent::Error(
+                                                    "failed to send manifest frame".into(),
+                                                ));
+                                                return SessionExit::Retry;
+                                            }
+                                        }
+                                    }
+                                    Err(err) => {
+                                        let _ = events.send(ClientEvent::Error(format!(
+                                            "failed to encode manifest frame: {err}"
+                                        )));
+                                    }
+                                }
+                            }
+                        }
                         BinaryOutcome::ProtocolError => return SessionExit::Retry,
                         BinaryOutcome::ChannelClosed => return SessionExit::Disconnected,
                     }
@@ -428,6 +425,7 @@ fn handle_binary(
         Err(err) => return emit_error(events, format!("update receive error: {err}")),
     };
 
+    let is_server_version = matches!(joined, SyncMessage::Version(_));
     let event = match joined {
         SyncMessage::Version(version) => ClientEvent::ServerVersion(version),
         SyncMessage::Update(update) => ClientEvent::RemoteUpdate(update),
@@ -436,7 +434,11 @@ fn handle_binary(
         _ => return BinaryOutcome::Continue,
     };
     if events.send(event).is_ok() {
-        BinaryOutcome::Continue
+        if is_server_version {
+            BinaryOutcome::ServerVersion
+        } else {
+            BinaryOutcome::Continue
+        }
     } else {
         BinaryOutcome::ChannelClosed
     }
