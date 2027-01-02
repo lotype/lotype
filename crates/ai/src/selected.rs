@@ -97,7 +97,7 @@ impl TextSelection {
 }
 
 /// Guidance for a request that can edit only its selected fragments.
-pub(crate) const SYSTEM: &str = "You help the user edit selected text. The document JSON provides +    read-only Markdown context in `blocks` and the exact editable fragments in `editableText`. +    Use `replace_selected_text` with an ID from `editableText` and the full revised plain-text +    fragment for that ID. Do not include the surrounding text, Markdown markup, or other blocks. +    Leave fragments that do not need changes alone. If no edit is needed, reply without a tool call.";
+pub(crate) const SYSTEM: &str = "You help the user edit selected text. The document JSON provides read-only Markdown context in `blocks` and the exact editable fragments in `editableText`. Use `replace_selected_text` with an ID from `editableText` and the full revised plain-text fragment for that ID. Do not include the surrounding text, Markdown markup, or other blocks. Leave fragments that do not need changes alone. If no edit is needed, reply without a tool call.";
 
 /// Replaces only the changed part of a selected plain-text fragment.
 pub(crate) fn replace(
