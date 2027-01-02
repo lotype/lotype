@@ -42,6 +42,36 @@ impl DocId {
     }
 }
 
+impl std::fmt::Display for DocId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl AsRef<str> for DocId {
+    fn as_ref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::borrow::Borrow<str> for DocId {
+    fn borrow(&self) -> &str {
+        &self.0
+    }
+}
+
+impl From<&str> for DocId {
+    fn from(id: &str) -> Self {
+        Self::new(id)
+    }
+}
+
+impl From<String> for DocId {
+    fn from(id: String) -> Self {
+        Self(id)
+    }
+}
+
 /// Keeps documents for a server, as the bytes peers exchange.
 pub trait DocStore: Send + Sync + 'static {
     /// Everything stored of the document, as snapshots and updates to
@@ -143,5 +173,22 @@ mod tests {
         let mut restored = super::restore_with_schema(schema, [snapshot]).unwrap();
         restored.insert_text(note, 11, "!").unwrap();
         assert_eq!(restored.plain_text(note).unwrap(), "custom text!");
+    }
+
+    #[test]
+    fn doc_id_supports_standard_string_traits() {
+        use std::collections::HashSet;
+
+        use super::DocId;
+
+        let from_str = DocId::from("notes/1");
+        let from_string = DocId::from(String::from("notes/1"));
+        assert_eq!(from_str, from_string);
+        assert_eq!(from_str.to_string(), "notes/1");
+        assert_eq!(from_str.as_ref(), "notes/1");
+
+        let mut set = HashSet::new();
+        set.insert(from_str);
+        assert!(set.contains("notes/1"));
     }
 }

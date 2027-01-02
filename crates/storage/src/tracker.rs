@@ -25,6 +25,7 @@ pub(crate) const MAX_AUTO_RETRIES: u32 = 5;
 
 /// Timing policy for debounced auto-save.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct AutoSaveConfig {
     /// Quiet period after the most recent change before saving.
     pub debounce: Duration,
@@ -60,6 +61,7 @@ impl AutoSaveConfig {
 
 /// Current persistence state reported by [`SaveTracker`] and `AutoSaver`.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum SaveStatus {
     /// Every change known to the saver is persisted in the store.
     Saved,
