@@ -61,9 +61,9 @@ lotype-ui = { workspace = true, optional = true }
 tree-sitter = { version = "0.27.2", optional = true }
 
 [features]
-# Enables the GPUI block view, Tree-sitter syntax highlighting, and Twoslash overlays.
+# Enables the GPUI block view, all 35 Tree-sitter grammars shipped by gpui-component, and Twoslash overlays.
 gpui = ["dep:gpui", "dep:gpui-component", "dep:lotype-ui", "dep:tree-sitter"]
-# Enables every additional Tree-sitter grammar shipped by gpui-component.
+# Compatibility alias for `gpui` (all Tree-sitter grammars are already enabled by `gpui`).
 all-languages = ["gpui", "gpui-component/tree-sitter-languages"]
 # Test helpers for GPUI views using lotype-code.
 test-support = ["gpui", "lotype-core/test-support", "lotype-ui/test-support"]
