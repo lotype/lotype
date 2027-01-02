@@ -406,7 +406,7 @@ impl EditorView {
                 let head = self.block_range.map(|(_, head)| head);
                 ends.into_iter().flatten().copied().chain(head).collect()
             }
-            None => Vec::new(),
+            _ => Vec::new(),
         };
         let texty = |at: usize| self.shape.texty.get(at).copied().unwrap_or(true);
         let mut wanted = HashSet::new();

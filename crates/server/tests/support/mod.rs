@@ -160,8 +160,8 @@ impl Peer {
                     self.updates += 1;
                 }
                 SyncMessage::Presence(presence) => self.presence.apply(&presence).unwrap(),
-                // Put together before it comes here.
-                SyncMessage::Part(_) => {}
+                // Put together before it comes here; ignore unknown future variants.
+                _ => {}
             }
         }
     }

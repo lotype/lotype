@@ -41,7 +41,7 @@ editor
     .unwrap();
 editor.insert_text(" & Ideas").unwrap();
 
-assert!(editor.document().to_markdown().unwrap().starts_with("# Notes & Ideas"));
+assert!(editor.document().to_markdown().starts_with("# Notes & Ideas"));
 ```
 
 ## License

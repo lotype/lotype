@@ -272,6 +272,7 @@ impl Client {
                 own.map_err(|_| close_code::POLICY)?;
                 room.publish(self.id, presence);
             }
+            _ => return Err(close_code::POLICY),
         }
         Ok(None)
     }

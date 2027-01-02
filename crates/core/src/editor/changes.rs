@@ -13,6 +13,7 @@ use crate::{BlockId, Document};
 ///
 /// It covers local edits, undo and redo, and imports alike.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Changes {
     /// The blocks in the document whose text, marks, type or attributes changed.
     pub blocks: HashSet<BlockId>,
@@ -26,6 +27,15 @@ pub struct Changes {
 }
 
 impl Changes {
+    /// Creates a change summary with explicit flags.
+    pub fn new(blocks: HashSet<BlockId>, structure: bool, replaced: bool) -> Self {
+        Self {
+            blocks,
+            structure,
+            replaced,
+        }
+    }
+
     /// Whether nothing changed.
     pub fn is_empty(&self) -> bool {
         self.blocks.is_empty() && !self.structure && !self.replaced

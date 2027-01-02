@@ -50,23 +50,18 @@ pub fn extend_schema(schema: Schema) -> Schema {
 
 /// Slash menu entry that inserts a Mermaid diagram block (`/mermaid`, `/diagram`).
 pub fn slash_item() -> SlashItem {
-    SlashItem {
-        key: BLOCK_TYPE.to_owned(),
-        title: "Diagram".to_owned(),
-        subtext: "Mermaid diagram block".to_owned(),
-        group: "Advanced".to_owned(),
-        aliases: vec![
-            "mermaid".to_owned(),
-            "flowchart".to_owned(),
-            "sequence".to_owned(),
-            "erd".to_owned(),
-            "gantt".to_owned(),
-            "state".to_owned(),
-            "chart".to_owned(),
-        ],
-        block_type: BLOCK_TYPE.to_owned(),
-        attrs: Vec::new(),
-    }
+    SlashItem::new(BLOCK_TYPE, "Diagram", BLOCK_TYPE)
+        .with_subtext("Mermaid diagram block")
+        .with_group("Advanced")
+        .with_aliases([
+            "mermaid",
+            "flowchart",
+            "sequence",
+            "erd",
+            "gantt",
+            "state",
+            "chart",
+        ])
 }
 
 /// Reads the Mermaid source of a `diagram` block from `doc`, or `None` for other blocks.

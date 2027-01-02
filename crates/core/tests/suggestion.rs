@@ -147,10 +147,7 @@ fn accepting_needs_a_query() {
 #[test]
 fn a_table_part_is_not_an_item_to_insert() {
     let mut ed = editor(blocks![p!["text /row<a>"]]);
-    let row = SlashItem {
-        block_type: "table_row".into(),
-        ..item("quote")
-    };
+    let row = SlashItem::new("row", "Row", "table_row");
     let result = ed.accept_slash_item(&row);
     assert!(matches!(result, Err(Error::TablePart)));
     assert_eq!(shown(&ed), "paragraph \"text /row<a>\"\n");

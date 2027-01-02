@@ -135,7 +135,7 @@ impl EditorView {
             Some(Selection::Text { head, .. }) => Some(head.block),
             Some(Selection::Cells { head, .. }) => Some(*head),
             Some(Selection::Blocks(blocks)) => blocks.last().copied(),
-            None => None,
+            _ => None,
         }
     }
 

@@ -359,6 +359,10 @@ impl Document {
     }
 
     /// Whether Twoslash annotations are enabled on a code block.
+    ///
+    /// Defaults to `true` for code blocks when [`attr::TWOSLASH`] is unset or
+    /// any value other than `Value::Bool(false)`. Always returns `false` for
+    /// non-code blocks.
     pub fn is_twoslash(&self, block: BlockId) -> bool {
         if self.block_type(block).ok().as_deref() != Some(block::CODE_BLOCK) {
             return false;
