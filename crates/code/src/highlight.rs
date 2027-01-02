@@ -34,11 +34,15 @@ struct CachedHighlight {
     styles: Vec<(Range<usize>, HighlightStyle)>,
 }
 
+const MAX_SNIPPET_HIGHLIGHTERS: usize = 16;
+const MAX_SNIPPET_RUNS_CACHE: usize = 64;
+
 /// Per-view cache of Tree-sitter highlighters keyed by [`BlockId`].
 #[derive(Default)]
 pub(crate) struct HighlightCache {
     blocks: HashMap<BlockId, CachedHighlight>,
     snippets: HashMap<String, (String, SyntaxHighlighter)>,
+    snippet_runs: HashMap<(String, String), (Arc<HighlightTheme>, Hsla, Vec<TextRun>)>,
 }
 
 impl HighlightCache {
@@ -108,13 +112,28 @@ impl HighlightCache {
         let canonical = language
             .map(canonical_language)
             .unwrap_or_else(|| "text".to_owned());
-        if canonical == "text" || snippet.is_empty() {
+        if canonical == "text"
+            || snippet.is_empty()
+            || !crate::languages::LANGUAGES.iter().any(|l| l.id == canonical)
+        {
             return StyledText::new(SharedString::from(snippet.to_owned()));
         }
-        let rope = Rope::from_str(snippet);
+        let theme = &cx.theme().highlight_theme;
+        let key = (canonical.clone(), snippet.to_owned());
+        if let Some((cached_theme, cached_color, runs)) = self.snippet_runs.get(&key)
+            && Arc::ptr_eq(cached_theme, theme)
+            && *cached_color == base_color
+        {
+            return StyledText::new(SharedString::from(key.1)).with_runs(runs.clone());
+        }
+        if !self.snippets.contains_key(&canonical) && self.snippets.len() >= MAX_SNIPPET_HIGHLIGHTERS
+        {
+            self.snippets.clear();
+        }
         let highlighter = match self.snippets.get_mut(&canonical) {
             Some((prev, highlighter)) => {
                 if prev != snippet {
+                    let rope = Rope::from_str(snippet);
                     let edit = compute_input_edit(prev, snippet);
                     highlighter.update(Some(edit), &rope, None);
                     prev.clear();
@@ -123,6 +142,7 @@ impl HighlightCache {
                 highlighter
             }
             None => {
+                let rope = Rope::from_str(snippet);
                 let mut highlighter = SyntaxHighlighter::new(&canonical);
                 highlighter.update(None, &rope, None);
                 &mut self
@@ -132,9 +152,15 @@ impl HighlightCache {
                     .1
             }
         };
-        let styles = highlighter.styles(&(0..snippet.len()), cx.theme().highlight_theme.as_ref());
+        let styles = highlighter.styles(&(0..snippet.len()), theme.as_ref());
         let runs = styles_to_runs(snippet.len(), base_color, &styles);
-        StyledText::new(SharedString::from(snippet.to_owned())).with_runs(runs)
+        if self.snippet_runs.len() >= MAX_SNIPPET_RUNS_CACHE {
+            self.snippet_runs.clear();
+        }
+        let text = key.1.clone();
+        self.snippet_runs
+            .insert(key, (Arc::clone(theme), base_color, runs.clone()));
+        StyledText::new(SharedString::from(text)).with_runs(runs)
     }
 }
 
