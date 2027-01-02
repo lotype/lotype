@@ -216,7 +216,8 @@ impl CodeState {
         let twoslash = doc.is_twoslash(block);
         let fence_lines = doc.code_highlights(block);
         if self.hovered.as_ref().is_some_and(|h| {
-            h.block == block && (!twoslash || h.text != text || h.editing != editing)
+            h.block == block
+                && (!twoslash || h.language != language || h.text != text || h.editing != editing)
         }) {
             self.hovered = None;
         }
