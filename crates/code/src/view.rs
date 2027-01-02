@@ -5,7 +5,9 @@ mod controls;
 mod header;
 mod language_menu;
 
+use std::cell::Cell;
 use std::collections::HashMap;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -161,6 +163,7 @@ pub(super) struct CodeState {
     builtin_cache: HashMap<BlockId, BuiltinCacheEntry>,
     analyses: HashMap<BlockId, AnalysisCacheEntry>,
     pub(super) language_menu: Option<BlockId>,
+    pub(super) language_button_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     pub(super) language_scroll: ScrollHandle,
     pub(super) language_query: String,
     pub(super) language_highlighted: usize,
@@ -182,6 +185,7 @@ impl CodeState {
             builtin_cache: HashMap::new(),
             analyses: HashMap::new(),
             language_menu: None,
+            language_button_bounds: Rc::new(Cell::new(None)),
             language_scroll: ScrollHandle::new(),
             language_query: String::new(),
             language_highlighted: 0,
@@ -193,6 +197,7 @@ impl CodeState {
 
     pub(super) fn close_language_menu(&mut self) {
         self.language_menu = None;
+        self.language_button_bounds.set(None);
         self.language_query.clear();
         self.language_highlighted = 0;
     }
