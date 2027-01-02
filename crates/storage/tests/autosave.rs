@@ -452,3 +452,54 @@ async fn mid_flight_edit_during_failed_write_does_not_emit_spurious_dirty_glitch
     assert_document(&restored, None, blocks![p!["first second"]]);
     saver.shutdown().await.unwrap();
 }
+
+#[tokio::test(start_paused = true)]
+async fn mid_flight_edit_after_max_retries_resets_backoff_and_saves() {
+    let store = InstrumentedStore::in_memory();
+    store.fail_next(100);
+    let doc_id = DocId::new("retry-stall");
+    let config = AutoSaveConfig::new(Duration::from_millis(200));
+
+    let mut doc = Document::new(Schema::builtin());
+    let para = doc.insert_block(None, 0, block::PARAGRAPH).unwrap();
+    doc.insert_text(para, 0, "first").unwrap();
+
+    let saver = AutoSaver::for_new(store.clone(), doc_id.clone(), config);
+    saver.record(&doc).unwrap();
+
+    // Exhaust initial attempt + MAX_AUTO_RETRIES so background retries pause.
+    for _ in 0..10 {
+        tokio::time::advance(Duration::from_secs(30)).await;
+        settle_tasks().await;
+    }
+    assert_eq!(store.writes(), 6);
+    assert_eq!(saver.status(), SaveStatus::Failed("disk busy".into()));
+
+    // Trigger another failing write via flush while queuing a new edit mid-flight.
+    let (entered, release) = store.arm_gate().await;
+    {
+        let failing_flush = saver.flush();
+        tokio::pin!(failing_flush);
+        tokio::select! {
+            _ = &mut failing_flush => panic!("flush should block at write gate"),
+            () = entered.notified() => {}
+        }
+        doc.insert_text(para, 5, " second").unwrap();
+        assert!(saver.record(&doc).unwrap());
+        release.notify_one();
+        assert!(failing_flush.await.is_err());
+    }
+
+    // Store recovers: the combined batch must retry automatically instead of stalling.
+    store.fail_next(0);
+    tokio::time::advance(Duration::from_millis(250)).await;
+    let mut rx = saver.subscribe();
+    while *rx.borrow() != SaveStatus::Saved {
+        rx.changed().await.unwrap();
+    }
+
+    let restored =
+        restore_with_schema(Schema::builtin(), store.load(&doc_id).await.unwrap()).unwrap();
+    assert_document(&restored, None, blocks![p!["first second"]]);
+    saver.shutdown().await.unwrap();
+}

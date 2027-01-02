@@ -474,15 +474,24 @@ async fn persist_pending<S: DocStore>(
             // updates queued while the write was in flight.
             let prev_failures = state.consecutive_failures;
             state.drain_ready(rx);
+            let had_new_edits = !state.pending.is_empty();
             let mut restored = batch;
             restored.append(&mut state.pending);
             state.pending = restored;
-            state.consecutive_failures = prev_failures.saturating_add(1);
-            state.dirty_since = None;
-            state.last_change = None;
-            let now = Instant::now();
-            state.retry_until =
-                retry_delay(config, state.consecutive_failures).and_then(|d| now.checked_add(d));
+            if had_new_edits {
+                // New edits arrived while the write was in flight: keep their
+                // debounce timestamps and reset retry backoff so the combined
+                // batch is not stalled past MAX_AUTO_RETRIES.
+                state.consecutive_failures = 0;
+                state.retry_until = None;
+            } else {
+                state.consecutive_failures = prev_failures.saturating_add(1);
+                state.dirty_since = None;
+                state.last_change = None;
+                let now = Instant::now();
+                state.retry_until = retry_delay(config, state.consecutive_failures)
+                    .and_then(|d| now.checked_add(d));
+            }
             let message = err.to_string();
             status_cell.mark_failed(message.clone());
             let mut first = Some(err);
