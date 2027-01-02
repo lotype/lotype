@@ -408,6 +408,7 @@ impl CodeState {
 
         let block_id = args.block;
         let twoslash = args.twoslash;
+        let editable = args.editable;
         let language_for_hover = args.language.clone();
         let editor_for_move = args.editor_view.clone();
         let state_for_move = cx.entity();
@@ -422,7 +423,7 @@ impl CodeState {
             .py_2p5()
             .debug_selector(|| "code-body".to_owned())
             .on_mouse_move(move |event: &MouseMoveEvent, window, cx| {
-                if !twoslash {
+                if !twoslash || !editable {
                     return;
                 }
                 let hit = editor_for_move
