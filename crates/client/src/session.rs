@@ -1,7 +1,6 @@
 //! Background WebSocket session loop with Option C upgrade negotiation,
 //! `SyncParts` framing, and exponential backoff reconnects.
 
-use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
 use futures_util::{SinkExt, StreamExt};
@@ -16,6 +15,7 @@ use tokio_tungstenite::tungstenite::http::header::{AUTHORIZATION, HeaderValue};
 use tokio_tungstenite::tungstenite::http::{Response as HttpResponse, StatusCode};
 use tokio_tungstenite::tungstenite::{Error as WsError, Message};
 
+use crate::queue::PendingQueue;
 use crate::{ClientCommand, ClientConfig, ClientEvent, SyncStatus};
 
 const CLOSE_POLICY: u16 = 1008;
@@ -32,7 +32,7 @@ pub(crate) async fn run(
     let _ = rustls::crypto::ring::default_provider().install_default();
 
     let mut attempt: u32 = 0;
-    let mut pending = VecDeque::new();
+    let mut pending = PendingQueue::default();
 
     loop {
         if *disconnect.borrow() {
@@ -230,7 +230,7 @@ async fn drive_socket<S>(
     schema_manifest: bool,
     commands: &mut mpsc::UnboundedReceiver<ClientCommand>,
     disconnect: &mut watch::Receiver<bool>,
-    pending: &mut VecDeque<ClientCommand>,
+    pending: &mut PendingQueue,
     events: &mpsc::UnboundedSender<ClientEvent>,
 ) -> SessionExit
 where
@@ -453,7 +453,7 @@ async fn wait_backoff(
     attempt: &mut u32,
     commands: &mut mpsc::UnboundedReceiver<ClientCommand>,
     disconnect: &mut watch::Receiver<bool>,
-    pending: &mut VecDeque<ClientCommand>,
+    pending: &mut PendingQueue,
     events: &mpsc::UnboundedSender<ClientEvent>,
 ) -> bool {
     if *disconnect.borrow() {
@@ -489,7 +489,13 @@ async fn wait_backoff(
                     let _ = events.send(ClientEvent::Status(SyncStatus::Disconnected));
                     return false;
                 }
-                Some(cmd) => pending.push_back(cmd),
+                Some(cmd) => {
+                    if pending.push_back(cmd) {
+                        let _ = events.send(ClientEvent::Error(
+                            "pending update queue full; dropped oldest update".into(),
+                        ));
+                    }
+                }
             }
         }
     }
