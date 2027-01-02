@@ -322,13 +322,14 @@ impl AiSession {
         if let Some(call) = &mut self.call {
             call.made = made;
         }
+        self.prune_original();
         Ok(())
     }
 
     /// Makes an edit in the copy, as one undo step. `None` where it cannot
     /// be made, or makes nothing.
     fn make(&mut self, op: &Op) -> Option<Effect> {
-        self.keep_original(op);
+        let original = self.snapshot_original(op);
         let before = self.copy.document().version();
         let mut effect = None;
         let made = self.copy.apply(|doc, _| {
@@ -336,7 +337,11 @@ impl AiSession {
             Ok(None)
         });
         let changed = self.copy.document().version() != before;
-        effect.filter(|_| made.is_ok() && changed)
+        let effect = effect.filter(|_| made.is_ok() && changed)?;
+        if let Some((block, spans)) = original {
+            self.original.insert(block, spans);
+        }
+        Some(effect)
     }
 
     /// The call that was coming is whole, and stays as it was made.
@@ -372,6 +377,7 @@ impl AiSession {
         if self.call.take().and_then(|call| call.made).is_some() {
             self.copy.undo()?;
         }
+        self.prune_original();
         Ok(())
     }
 
@@ -408,6 +414,7 @@ impl AiSession {
             }
         }
         self.done.truncate(self.turn.1);
+        self.prune_original();
         Ok(self.request())
     }
 
