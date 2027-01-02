@@ -169,17 +169,37 @@ async fn apart<T: Send + 'static>(
     done.unwrap_or(Err(close_code::ERROR))
 }
 
+async fn send_close(socket: &mut WebSocket, code: u16) {
+    let close = Message::Close(Some(CloseFrame {
+        code,
+        reason: "".into(),
+    }));
+    send(socket, close).await;
+}
+
 impl Client {
     /// Talks to the client until it leaves or is closed.
     async fn serve(&self, mut socket: WebSocket, store: &impl DocStore) {
         // Listening before the greeting, so nothing falls between them.
         let (mut relayed, mut greeting) = self.room.subscribe(self.schema_manifest);
+        if self.room.failed() {
+            send_close(&mut socket, close_code::ERROR).await;
+            return;
+        }
         // The answer to the version is an update, which is not for a reader to send.
         if self.access == Access::Write {
             let _stored = self.room.stored.lock().await;
-            if let Ok(version) = self.room.version() {
-                greeting.push(SyncMessage::Version(version).encode().into());
+            match apart(&self.room, Room::version).await {
+                Ok(version) => greeting.push(SyncMessage::Version(version).encode().into()),
+                Err(code) => {
+                    send_close(&mut socket, code).await;
+                    return;
+                }
             }
+        }
+        if self.room.failed() {
+            send_close(&mut socket, close_code::ERROR).await;
+            return;
         }
         for message in greeting {
             if !send_sync(&mut socket, &message).await {
@@ -224,9 +244,7 @@ impl Client {
                 },
             }
         };
-        let reason = "".into();
-        let close = Message::Close(Some(CloseFrame { code, reason }));
-        send(&mut socket, close).await;
+        send_close(&mut socket, code).await;
     }
 
     /// Does what a message from the client asks. Clients are not trusted:
