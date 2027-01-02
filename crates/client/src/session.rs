@@ -19,6 +19,7 @@ use crate::queue::PendingQueue;
 use crate::{ClientCommand, ClientConfig, ClientEvent, SyncStatus};
 
 const CLOSE_POLICY: u16 = 1008;
+const CLOSE_TIMEOUT: Duration = Duration::from_secs(2);
 const STABLE_SESSION: Duration = Duration::from_secs(5);
 
 /// Main connection and reconnect loop.
@@ -56,6 +57,7 @@ pub(crate) async fn run(
         };
 
         let connected = tokio::select! {
+            _ = events.closed() => return,
             _ = wait_disconnect(&mut disconnect) => {
                 let _ = events.send(ClientEvent::Status(SyncStatus::Disconnected));
                 return;
@@ -108,12 +110,21 @@ pub(crate) async fn run(
         };
 
         let connected_at = Instant::now();
+        let close_timeout = config.send_timeout.min(CLOSE_TIMEOUT);
         let (negotiated_protocol, schema_manifest) = parse_upgrade_response(&response);
-        let _ = events.send(ClientEvent::Connected {
-            negotiated_protocol,
-            schema_manifest,
-        });
-        let _ = events.send(ClientEvent::Status(SyncStatus::Connected));
+        if events
+            .send(ClientEvent::Connected {
+                negotiated_protocol,
+                schema_manifest,
+            })
+            .is_err()
+            || events
+                .send(ClientEvent::Status(SyncStatus::Connected))
+                .is_err()
+        {
+            let _ = tokio::time::timeout(close_timeout, socket.close(None)).await;
+            return;
+        }
 
         match drive_socket(
             &mut socket,
@@ -127,7 +138,7 @@ pub(crate) async fn run(
         .await
         {
             SessionExit::Disconnected => {
-                let _ = tokio::time::timeout(config.send_timeout, socket.close(None)).await;
+                let _ = tokio::time::timeout(close_timeout, socket.close(None)).await;
                 let _ = events.send(ClientEvent::Status(SyncStatus::Disconnected));
                 return;
             }
@@ -261,6 +272,7 @@ where
     let mut pending_manifest = schema_manifest.then_some(config.manifest.as_ref()).flatten();
     loop {
         tokio::select! {
+            _ = events.closed() => return SessionExit::Disconnected,
             _ = wait_disconnect(disconnect) => return SessionExit::Disconnected,
             cmd = commands.recv() => match cmd {
                 Some(ClientCommand::Disconnect) | None => return SessionExit::Disconnected,
@@ -480,6 +492,7 @@ async fn wait_backoff(
     loop {
         tokio::select! {
             _ = &mut sleep => return true,
+            _ = events.closed() => return false,
             _ = wait_disconnect(disconnect) => {
                 let _ = events.send(ClientEvent::Status(SyncStatus::Disconnected));
                 return false;

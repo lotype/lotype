@@ -490,3 +490,28 @@ async fn disconnect_during_pending_connect_exits_promptly() {
         .await
         .expect("task did not exit promptly");
 }
+
+#[tokio::test]
+async fn dropping_events_receiver_stops_task_even_with_sender_alive() {
+    let (addr, _) = spawn_relay().await;
+    let url = ws_url(addr, "dropped-events");
+    let mut handle = connect(ClientConfig::new(url, "writer"));
+    let _sender = handle.sender();
+    let mut events =
+        std::mem::replace(&mut handle.events, tokio::sync::mpsc::unbounded_channel().1);
+
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while let Some(evt) = events.recv().await {
+            if matches!(evt, ClientEvent::Status(SyncStatus::Connected)) {
+                break;
+            }
+        }
+    })
+    .await
+    .expect("expected client to connect");
+
+    drop(events);
+    tokio::time::timeout(Duration::from_secs(2), handle.join())
+        .await
+        .expect("task should stop promptly after events receiver drops");
+}
