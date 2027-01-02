@@ -43,6 +43,7 @@ pub fn status_label(status: &SyncStatus) -> &'static str {
         SyncStatus::UpgradeRequired => "Upgrade required",
         SyncStatus::PolicyClosed => "Closed (1008)",
         SyncStatus::Disconnected => "Offline",
+        _ => "Unknown",
     }
 }
 

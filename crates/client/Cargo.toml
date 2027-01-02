@@ -12,6 +12,9 @@ keywords.workspace = true
 categories.workspace = true
 readme = "README.md"
 
+[package.metadata.docs.rs]
+all-features = true
+
 [features]
 default = []
 tls = ["tokio-tungstenite/rustls-tls-native-roots", "dep:rustls"]

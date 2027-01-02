@@ -537,6 +537,7 @@ impl AppWindow {
             ClientEvent::Error(err) => {
                 self.collab.last_error = Some(err);
             }
+            _ => {}
         }
         cx.notify();
     }
