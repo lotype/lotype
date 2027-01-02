@@ -13,7 +13,11 @@ use crate::tracker::{
 use crate::{DocId, DocStore, StoreError, restore_with_schema};
 
 enum Command {
-    Append { seq: u64, updates: Vec<Vec<u8>> },
+    Append {
+        seq: u64,
+        updates: Vec<Vec<u8>>,
+        queued_at: Instant,
+    },
     Flush(oneshot::Sender<Result<(), StoreError>>),
     Shutdown(oneshot::Sender<Result<(), StoreError>>),
 }
@@ -90,6 +94,7 @@ impl StatusCell {
             .send(Command::Append {
                 seq: next_seq,
                 updates,
+                queued_at: Instant::now(),
             })
             .map_err(|_| -> StoreError { "auto-save worker stopped".into() })?;
         inner.queued_seq = next_seq;
@@ -346,17 +351,26 @@ impl WorkerState {
 
     fn enqueue_command(&mut self, cmd: Command) {
         match cmd {
-            Command::Append { seq, updates } => {
+            Command::Append {
+                seq,
+                updates,
+                queued_at,
+            } => {
                 if updates.is_empty() {
                     return;
                 }
-                let now = Instant::now();
                 self.pending.extend(updates);
                 self.pending_seq = self.pending_seq.max(seq);
                 self.retry_until = None;
                 self.consecutive_failures = 0;
-                self.dirty_since.get_or_insert(now);
-                self.last_change = Some(now);
+                self.dirty_since = Some(
+                    self.dirty_since
+                        .map_or(queued_at, |first| first.min(queued_at)),
+                );
+                self.last_change = Some(
+                    self.last_change
+                        .map_or(queued_at, |last| last.max(queued_at)),
+                );
             }
             Command::Flush(reply) => {
                 self.flush_waiters.push(reply);
