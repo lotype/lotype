@@ -2,7 +2,7 @@
 //! `SyncParts` framing, and exponential backoff reconnects.
 
 use std::collections::VecDeque;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use futures_util::{SinkExt, StreamExt};
 use lotype_core::{
@@ -19,6 +19,7 @@ use tokio_tungstenite::tungstenite::{Error as WsError, Message};
 use crate::{ClientCommand, ClientConfig, ClientEvent, SyncStatus};
 
 const CLOSE_POLICY: u16 = 1008;
+const STABLE_SESSION: Duration = Duration::from_secs(5);
 
 /// Main connection and reconnect loop.
 pub(crate) async fn run(
@@ -106,7 +107,7 @@ pub(crate) async fn run(
             }
         };
 
-        attempt = 0;
+        let connected_at = Instant::now();
         let (negotiated_protocol, schema_manifest) = parse_upgrade_response(&response);
         let _ = events.send(ClientEvent::Connected {
             negotiated_protocol,
@@ -135,6 +136,9 @@ pub(crate) async fn run(
                 return;
             }
             SessionExit::Retry => {
+                if connected_at.elapsed() >= STABLE_SESSION.min(config.max_backoff) {
+                    attempt = 0;
+                }
                 if !wait_backoff(
                     &config,
                     &mut attempt,

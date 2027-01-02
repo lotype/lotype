@@ -413,14 +413,14 @@ async fn oversized_update_triggers_error_and_reconnect_without_remote_update() {
     let cfg = ClientConfig {
         max_update_bytes: 16,
         ..ClientConfig::new(url, "reader")
-            .with_backoff(Duration::from_millis(20), Duration::from_millis(80))
+            .with_backoff(Duration::from_millis(20), Duration::from_millis(200))
     };
     let mut reader = connect(cfg);
 
     let mut saw_error = false;
-    let mut saw_reconnect = false;
+    let mut reconnects = Vec::new();
     tokio::time::timeout(Duration::from_secs(5), async {
-        while !(saw_error && saw_reconnect) {
+        while !(saw_error && reconnects.len() >= 2) {
             tokio::select! {
                 _ = writer.step() => {}
                 evt = reader.events.recv() => match evt.expect("reader event stream open") {
@@ -430,8 +430,8 @@ async fn oversized_update_triggers_error_and_reconnect_without_remote_update() {
                     ClientEvent::Error(msg) if msg.contains("update receive error") => {
                         saw_error = true;
                     }
-                    ClientEvent::Status(SyncStatus::Reconnecting { .. }) => {
-                        saw_reconnect = true;
+                    ClientEvent::Status(SyncStatus::Reconnecting { attempt, delay }) => {
+                        reconnects.push((attempt, delay));
                     }
                     ClientEvent::RemoteUpdate(bytes) => {
                         panic!("unexpected corrupt/oversized RemoteUpdate of {} bytes", bytes.len());
@@ -442,7 +442,10 @@ async fn oversized_update_triggers_error_and_reconnect_without_remote_update() {
         }
     })
     .await
-    .expect("expected oversized update error and reconnect");
+    .expect("expected oversized update error and escalating reconnect backoff");
+    assert_eq!(reconnects[0].0, 1);
+    assert_eq!(reconnects[1].0, 2);
+    assert!(reconnects[1].1 > reconnects[0].1);
 
     reader.disconnect();
     reader.join().await;
