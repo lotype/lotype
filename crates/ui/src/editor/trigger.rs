@@ -285,6 +285,11 @@ impl EditorView {
     }
 
     pub(super) fn place_trigger_menu(&mut self) {
+        if self.ai.session.is_some() {
+            self.triggers.cached = None;
+            self.triggers.place.update(None);
+            return;
+        }
         if let Some((idx, block, ordinal)) = self.triggers.dismissed
             && !self.is_dismissed_occurrence_active(idx, block, ordinal)
         {
@@ -303,6 +308,7 @@ impl EditorView {
             self.triggers.highlighted = 0;
             self.triggers.scroll.set_offset(Default::default());
         }
+        self.triggers.cached = matched;
     }
 
     pub(super) fn trigger_menu(
@@ -310,10 +316,11 @@ impl EditorView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
+        let cached = self.triggers.cached.take();
         if !self.focus.is_focused(window) {
             return None;
         }
-        let (idx, _, query, items) = self.trigger_match()?;
+        let (idx, _, query, items) = cached?;
         let at = self.triggers.place.get(window)?;
         let highlighted = self.triggers.highlighted.min(items.len() - 1);
         let muted = cx.theme().muted_foreground;
