@@ -249,16 +249,39 @@ impl Client {
                 return Ok(Some(SyncMessage::Update(updates)));
             }
             SyncMessage::Update(update) => {
+                struct FailOnDrop<'a> {
+                    room: &'a Room,
+                    armed: bool,
+                }
+
+                impl Drop for FailOnDrop<'_> {
+                    fn drop(&mut self) {
+                        if self.armed {
+                            self.room.fail();
+                        }
+                    }
+                }
+
                 let _stored = room.stored.lock().await;
                 let id = self.id;
-                let (brought, valid) = apart(room, move |room| room.import(&update, id)).await?;
+                let mut guard = FailOnDrop { room, armed: true };
+                let (brought, valid) = match apart(room, move |room| room.import(&update, id)).await
+                {
+                    Ok(outcome) => outcome,
+                    Err(code) => {
+                        guard.armed = false;
+                        return Err(code);
+                    }
+                };
                 if let Some((has, brought)) = brought {
                     if store.append_update(&self.doc, &brought).await.is_err() {
-                        room.fail();
                         return Err(close_code::ERROR);
                     }
+                    guard.armed = false;
                     let message = SyncMessage::Update(brought).encode();
                     let _ = room.relay.send((has, message.into()));
+                } else {
+                    guard.armed = false;
                 }
                 if !valid {
                     return Err(close_code::POLICY);
@@ -275,5 +298,59 @@ impl Client {
             _ => return Err(close_code::POLICY),
         }
         Ok(None)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use lotype_core::{Document, Schema, SyncMessage, SyncParts};
+    use tokio::sync::Notify;
+
+    use super::{Client, Rooms};
+    use crate::{Access, DocId, DocStore, StoreError};
+
+    #[derive(Clone, Default)]
+    struct BlockingStore {
+        started: Arc<Notify>,
+    }
+
+    impl DocStore for BlockingStore {
+        async fn load(&self, _: &DocId) -> Result<Vec<Vec<u8>>, StoreError> {
+            Ok(Vec::new())
+        }
+
+        async fn append_update(&self, _: &DocId, _: &[u8]) -> Result<(), StoreError> {
+            self.started.notify_one();
+            std::future::pending::<()>().await;
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn cancelling_receive_during_append_fails_the_room() {
+        let store = BlockingStore::default();
+        let doc_id = DocId::new("notes");
+        let room = Rooms::default().join(&store, &doc_id).await.unwrap();
+        let client = Client {
+            id: 1,
+            access: Access::Write,
+            schema_manifest: false,
+            doc: doc_id,
+            room: Arc::clone(&room),
+        };
+        let mut doc = Document::new(Schema::builtin());
+        let block = doc.insert_block(None, 0, "paragraph").unwrap();
+        doc.insert_text(block, 0, "unsaved").unwrap();
+        let encoded = SyncMessage::Update(doc.export_snapshot().unwrap()).encode();
+        let mut parts = SyncParts::default();
+
+        let cancelled = tokio::select! {
+            _ = client.receive(&encoded, &mut parts, &store) => false,
+            () = store.started.notified() => true,
+        };
+        assert!(cancelled, "expected cancellation while append was pending");
+        assert!(room.failed(), "room must fail when append is cancelled");
     }
 }
