@@ -352,7 +352,7 @@ impl CodeState {
         };
         let fallback_req = request.clone();
         let block_id = args.block;
-        let editor_view = args.editor_view.clone();
+        let editor_view = args.editor_view.downgrade();
         let expected_key = key.clone();
         let task = cx.spawn(async move |state, cx| {
             cx.background_executor().timer(ANALYZE_DEBOUNCE).await;
@@ -371,7 +371,7 @@ impl CodeState {
                 true
             });
             if matches!(updated, Ok(true)) {
-                editor_view.update(cx, |_, cx| cx.notify());
+                let _ = editor_view.update(cx, |_, cx| cx.notify());
             }
         });
         self.analyses.insert(

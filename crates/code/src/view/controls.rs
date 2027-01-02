@@ -23,7 +23,7 @@ impl CodeState {
         if !self.control_subs.is_empty() {
             return;
         }
-        let editor_for_blur = editor_view.clone();
+        let editor_for_blur = editor_view.downgrade();
         let blur = cx.on_blur(&self.language_focus, window, move |state, window, _cx| {
             if state.language_menu.is_some() {
                 state.close_language_menu();
@@ -31,7 +31,7 @@ impl CodeState {
                 // Focus listeners run during `Window::draw`, while immediate refreshes
                 // are suppressed; queue a next-frame notify so the menu disappears.
                 window.on_next_frame(move |_, cx| {
-                    editor.update(cx, |_, cx| cx.notify());
+                    let _ = editor.update(cx, |_, cx| cx.notify());
                 });
             }
         });
