@@ -317,7 +317,7 @@ pub(super) fn strip_trailing_comment_preserving_len(family: LangFamily, line: &s
     line
 }
 
-fn find_matching_paren(family: LangFamily, input: &str, open: usize) -> Option<usize> {
+pub(super) fn find_matching_paren(family: LangFamily, input: &str, open: usize) -> Option<usize> {
     let mut depth = 0usize;
     let mut in_quote: Option<char> = None;
     let slice = input.get(open..)?;
