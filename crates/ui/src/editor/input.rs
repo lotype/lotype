@@ -249,13 +249,22 @@ impl EntityInputHandler for EditorView {
                 if let Some(composition) = self.composition.take() {
                     self.commit(&composition.text);
                 }
-                let caret = match self.editor.selection() {
-                    Some(Selection::Text { head, .. }) => *head,
-                    _ => Pos::new(shown.block, marked.end),
+                let Some(Selection::Text { head, .. }) = self.editor.selection() else {
+                    self.changed(window, cx);
+                    return;
+                };
+                let caret = *head;
+                if caret.block != shown.block || caret.offset < marked.start {
+                    self.changed(window, cx);
+                    return;
+                }
+                let Ok(len) = self.editor.document().text_len(caret.block) else {
+                    self.changed(window, cx);
+                    return;
                 };
                 let place = |at: usize| match at >= marked.end {
-                    true => caret.offset + at - marked.end,
-                    false => at,
+                    true => caret.offset.saturating_add(at - marked.end).min(len),
+                    false => at.min(len),
                 };
                 self.select_in(caret.block, place(range.start)..place(range.end));
             } else {
