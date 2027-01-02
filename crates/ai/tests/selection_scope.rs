@@ -235,3 +235,37 @@ fn writing_pos_tracks_the_replaced_fragment_instead_of_the_block_end() {
     writing.feed(LlmEvent::Done).unwrap();
     assert_eq!(writing.writing_pos(), None);
 }
+
+#[test]
+fn selection_replace_filters_foreign_peer_marks() {
+    use lotype_core::{Expand, MarkSpec, Schema, Selection};
+
+    let peer_schema = Schema::builtin().mark(MarkSpec::new("peer_glow", Expand::None));
+    let mut peer_doc = Document::new(peer_schema);
+    let block = peer_doc.insert_block(None, 0, "paragraph").unwrap();
+    peer_doc.insert_text(block, 0, "speling").unwrap();
+    peer_doc.mark(block, 0..7, "peer_glow", true).unwrap();
+    let snapshot = peer_doc.export_snapshot().unwrap();
+
+    let mut local_doc = Document::new(Schema::builtin());
+    local_doc.import(&snapshot).unwrap();
+    let mut live = Editor::new(local_doc);
+    live.set_selection(Some(Selection::Text {
+        anchor: Pos::new(block, 0),
+        head: Pos::new(block, 7),
+    }))
+    .unwrap();
+
+    let mut writing = session(&live);
+    replace(&mut writing, "fix", block, "spelling");
+    writing.feed(LlmEvent::Done).unwrap();
+    assert_eq!(writing.document().text(block).unwrap(), "spelling");
+    assert_eq!(
+        writing.accept(&mut live).unwrap(),
+        Accepted {
+            applied: 1,
+            skipped: 0
+        }
+    );
+    assert_eq!(live.document().text(block).unwrap(), "spelling");
+}
