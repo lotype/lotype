@@ -400,10 +400,18 @@ impl EditorView {
             return;
         };
         // The copy is as it was when the user asked, which no update says.
-        let copy = self.ai.session.as_ref().map(AiSession::document);
-        if let Some(copy) = copy.and_then(copy_of) {
-            self.editor = copy;
-        }
+        let Some(copy) = self
+            .ai
+            .session
+            .as_ref()
+            .map(AiSession::document)
+            .and_then(copy_of)
+        else {
+            self.ai_close();
+            cx.notify();
+            return;
+        };
+        self.editor = copy;
         self.ai.changes.clear();
         self.ai_send(request, cx);
         cx.notify();
