@@ -135,9 +135,8 @@ pub(super) fn infer_expr_type(
     }
     // Arrow function `(a: number) => expr` in TS/JS.
     if family == LangFamily::TsJs
-        && let Some((params, body)) = expr.split_once("=>")
+        && let Some((params, body)) = find_top_level_arrow(family, expr)
     {
-        let params = params.trim();
         let ret = infer_expr_type(family, body, false, symbols)
             .map(|ty| widen_literal(family, &ty))
             .unwrap_or_else(|| "void".to_owned());
@@ -521,46 +520,48 @@ fn method(name: &str, detail: &str) -> CompletionItem {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn lookup_member_parses_rust_and_ts_return_types_past_params() {
-        let (_, ret) = lookup_member(LangFamily::Rust, "&str", "contains").unwrap();
-        assert_eq!(ret, "bool");
-        let (_, ret) = lookup_member(LangFamily::Rust, "Vec<i32>", "push").unwrap();
-        assert_eq!(ret, "()");
-        let (_, ret) = lookup_member(LangFamily::TsJs, "string[]", "filter").unwrap();
-        assert_eq!(ret, "string[]");
+fn find_top_level_arrow(family: LangFamily, expr: &str) -> Option<(&str, &str)> {
+    let (mut paren, mut bracket, mut brace) = (0usize, 0usize, 0usize);
+    let mut quote: Option<char> = None;
+    let mut chars = expr.char_indices().peekable();
+    while let Some((idx, ch)) = chars.next() {
+        if let Some(q) = quote {
+            if ch == '\\' {
+                let _ = chars.next();
+            } else if ch == q {
+                quote = None;
+            }
+            continue;
+        }
+        match ch {
+            '"' | '\'' | '`' => quote = Some(ch),
+            '(' => paren += 1,
+            ')' => paren = paren.saturating_sub(1),
+            '[' => bracket += 1,
+            ']' => bracket = bracket.saturating_sub(1),
+            '{' => brace += 1,
+            '}' => brace = brace.saturating_sub(1),
+            '=' if paren == 0
+                && bracket == 0
+                && brace == 0
+                && chars.peek().is_some_and(|&(_, next)| next == '>') =>
+            {
+                let lhs = expr[..idx].trim();
+                let rhs = expr[idx + 2..].trim();
+                let params = lhs.strip_prefix("async ").map_or(lhs, str::trim_start);
+                let balanced_parens = params.starts_with('(')
+                    && find_matching_paren(family, params, 0) == Some(params.len() - 1);
+                let ident = !params.is_empty()
+                    && params
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '$');
+                return (balanced_parens || ident).then_some((params, rhs));
+            }
+            _ => {}
+        }
     }
-
-    #[test]
-    fn string_and_char_literal_inference_avoids_multi_literal_misclassification() {
-        let symbols = HashMap::new();
-        assert_eq!(
-            infer_expr_type(LangFamily::TsJs, "\"a\" === \"b\"", true, &symbols),
-            None
-        );
-        assert_eq!(
-            infer_expr_type(LangFamily::TsJs, "\"a\\\"b\"", true, &symbols),
-            Some("\"a\\\"b\"".to_owned())
-        );
-        assert_eq!(
-            widen_literal(LangFamily::TsJs, "\"a\" + \"b\""),
-            "\"a\" + \"b\""
-        );
-        assert_eq!(
-            infer_expr_type(LangFamily::Rust, "'\\\\'", false, &symbols),
-            Some("char".to_owned())
-        );
-        assert_eq!(
-            infer_expr_type(LangFamily::Rust, "'🦀'", false, &symbols),
-            Some("char".to_owned())
-        );
-        assert_eq!(
-            infer_expr_type(LangFamily::Rust, "\"hi\"", false, &symbols),
-            Some("&'static str".to_owned())
-        );
-    }
+    None
 }
+
+#[cfg(test)]
+mod tests;
