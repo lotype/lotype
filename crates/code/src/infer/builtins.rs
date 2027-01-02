@@ -48,10 +48,17 @@ pub(super) fn infer_expr_type(
         }
         return Some(inner);
     }
+    // Rust char literals (`'a'`, `'\\'`, `'\u{1F600}'`).
+    if family == LangFamily::Rust
+        && expr.starts_with('\'')
+        && rust_char_literal_end(expr, 0) == Some(expr.len())
+    {
+        return Some("char".to_owned());
+    }
     // String literals.
-    if (expr.starts_with('"') && expr.ends_with('"') && expr.len() >= 2)
-        || (expr.starts_with('\'') && expr.ends_with('\'') && expr.len() >= 2)
-        || (expr.starts_with('`') && expr.ends_with('`') && expr.len() >= 2)
+    if is_single_quoted_literal(expr, '"')
+        || (family != LangFamily::Rust
+            && (is_single_quoted_literal(expr, '\'') || is_single_quoted_literal(expr, '`')))
     {
         return Some(match family {
             LangFamily::TsJs if is_const && !expr.starts_with('`') => expr.to_owned(),
@@ -175,11 +182,39 @@ pub(super) fn infer_expr_type(
     None
 }
 
+fn is_single_quoted_literal(expr: &str, quote: char) -> bool {
+    let mut chars = expr.char_indices();
+    let Some((_, first)) = chars.next() else {
+        return false;
+    };
+    if first != quote {
+        return false;
+    }
+    let mut escaped = false;
+    for (idx, ch) in chars {
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        if ch == '\\' {
+            escaped = true;
+            continue;
+        }
+        if ch == quote {
+            return idx + ch.len_utf8() == expr.len();
+        }
+    }
+    false
+}
+
 pub(super) fn widen_literal(family: LangFamily, ty: &str) -> String {
     if family != LangFamily::TsJs {
         return ty.to_owned();
     }
-    if (ty.starts_with('"') && ty.ends_with('"')) || (ty.starts_with('\'') && ty.ends_with('\'')) {
+    if is_single_quoted_literal(ty, '"')
+        || is_single_quoted_literal(ty, '\'')
+        || is_single_quoted_literal(ty, '`')
+    {
         return "string".to_owned();
     }
     if matches!(ty, "true" | "false") {
@@ -498,5 +533,34 @@ mod tests {
         assert_eq!(ret, "()");
         let (_, ret) = lookup_member(LangFamily::TsJs, "string[]", "filter").unwrap();
         assert_eq!(ret, "string[]");
+    }
+
+    #[test]
+    fn string_and_char_literal_inference_avoids_multi_literal_misclassification() {
+        let symbols = HashMap::new();
+        assert_eq!(
+            infer_expr_type(LangFamily::TsJs, "\"a\" === \"b\"", true, &symbols),
+            None
+        );
+        assert_eq!(
+            infer_expr_type(LangFamily::TsJs, "\"a\\\"b\"", true, &symbols),
+            Some("\"a\\\"b\"".to_owned())
+        );
+        assert_eq!(
+            widen_literal(LangFamily::TsJs, "\"a\" + \"b\""),
+            "\"a\" + \"b\""
+        );
+        assert_eq!(
+            infer_expr_type(LangFamily::Rust, "'\\\\'", false, &symbols),
+            Some("char".to_owned())
+        );
+        assert_eq!(
+            infer_expr_type(LangFamily::Rust, "'🦀'", false, &symbols),
+            Some("char".to_owned())
+        );
+        assert_eq!(
+            infer_expr_type(LangFamily::Rust, "\"hi\"", false, &symbols),
+            Some("&'static str".to_owned())
+        );
     }
 }
