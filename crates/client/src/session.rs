@@ -111,7 +111,8 @@ pub(crate) async fn run(
 
         let connected_at = Instant::now();
         let close_timeout = config.send_timeout.min(CLOSE_TIMEOUT);
-        let (negotiated_protocol, schema_manifest) = parse_upgrade_response(&response);
+        let (negotiated_protocol, schema_manifest) =
+            parse_upgrade_response(&response, config.manifest.is_some());
         if events
             .send(ClientEvent::Connected {
                 negotiated_protocol,
@@ -221,17 +222,31 @@ fn build_request(
     Ok(request)
 }
 
-fn parse_upgrade_response<T>(response: &HttpResponse<T>) -> (Option<u16>, bool) {
-    let negotiated_protocol = response
-        .headers()
-        .get(SYNC_PROTOCOL_HEADER)
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.trim().parse::<u16>().ok());
-    let schema_manifest = response
-        .headers()
-        .get(SYNC_CAPABILITIES_HEADER)
-        .and_then(|v| v.to_str().ok())
-        .is_some_and(|v| header_has_capability(v, SYNC_CAP_SCHEMA_MANIFEST));
+fn parse_upgrade_response<T>(
+    response: &HttpResponse<T>,
+    requested_manifest: bool,
+) -> (Option<u16>, bool) {
+    let mut negotiated_protocol = None;
+    for raw in response.headers().get_all(SYNC_PROTOCOL_HEADER) {
+        let Some(version) = raw.to_str().ok().and_then(|v| v.trim().parse::<u16>().ok()) else {
+            negotiated_protocol = None;
+            break;
+        };
+        if let Some(prev) = negotiated_protocol
+            && prev != version
+        {
+            negotiated_protocol = None;
+            break;
+        }
+        negotiated_protocol = Some(version);
+    }
+    let schema_manifest = requested_manifest
+        && response
+            .headers()
+            .get_all(SYNC_CAPABILITIES_HEADER)
+            .iter()
+            .filter_map(|v| v.to_str().ok())
+            .any(|v| header_has_capability(v, SYNC_CAP_SCHEMA_MANIFEST));
     (negotiated_protocol, schema_manifest)
 }
 
@@ -553,5 +568,22 @@ mod tests {
             handle_binary(&[99, 1, 2], false, 16, &mut fresh, &tx),
             BinaryOutcome::ProtocolError
         ));
+    }
+
+    #[test]
+    fn parse_upgrade_response_handles_multi_value_and_manifest_gating() {
+        let mut resp = HttpResponse::builder().status(101).body(()).unwrap();
+        let headers = resp.headers_mut();
+        headers.append(SYNC_PROTOCOL_HEADER, HeaderValue::from_static("1"));
+        headers.append(SYNC_CAPABILITIES_HEADER, HeaderValue::from_static("other"));
+        headers.append(
+            SYNC_CAPABILITIES_HEADER,
+            HeaderValue::from_static(SYNC_CAP_SCHEMA_MANIFEST),
+        );
+        assert_eq!(parse_upgrade_response(&resp, true), (Some(1), true));
+        assert_eq!(parse_upgrade_response(&resp, false), (Some(1), false));
+        resp.headers_mut()
+            .append(SYNC_PROTOCOL_HEADER, HeaderValue::from_static("2"));
+        assert_eq!(parse_upgrade_response(&resp, true), (None, true));
     }
 }
