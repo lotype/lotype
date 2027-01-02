@@ -27,6 +27,8 @@ impl LangFamily {
     }
 }
 
+const MAX_INFER_DEPTH: usize = 32;
+
 /// Infers the type of an expression `expr` using known `symbols` and language rules.
 pub(super) fn infer_expr_type(
     family: LangFamily,
@@ -34,12 +36,25 @@ pub(super) fn infer_expr_type(
     is_const: bool,
     symbols: &HashMap<String, SymbolInfo>,
 ) -> Option<String> {
+    infer_expr_type_inner(family, expr, is_const, symbols, 0)
+}
+
+fn infer_expr_type_inner(
+    family: LangFamily,
+    expr: &str,
+    is_const: bool,
+    symbols: &HashMap<String, SymbolInfo>,
+    depth: usize,
+) -> Option<String> {
+    if depth >= MAX_INFER_DEPTH {
+        return None;
+    }
     let expr = expr.trim().trim_end_matches(';').trim();
     if expr.is_empty() {
         return None;
     }
     if let Some(awaited) = expr.strip_prefix("await ") {
-        let inner = infer_expr_type(family, awaited, false, symbols)?;
+        let inner = infer_expr_type_inner(family, awaited, false, symbols, depth + 1)?;
         if let Some(unwrapped) = inner
             .strip_prefix("Promise<")
             .and_then(|s| s.strip_suffix('>'))
@@ -93,7 +108,7 @@ pub(super) fn infer_expr_type(
         let elem = inner
             .split(',')
             .next()
-            .and_then(|first| infer_expr_type(family, first, false, symbols))
+            .and_then(|first| infer_expr_type_inner(family, first, false, symbols, depth + 1))
             .unwrap_or_else(|| "_".to_owned());
         return Some(format!("Vec<{elem}>"));
     }
@@ -102,7 +117,7 @@ pub(super) fn infer_expr_type(
         let items: Vec<&str> = split_top_level(family, inner, ',');
         let elem = items
             .first()
-            .and_then(|first| infer_expr_type(family, first, false, symbols))
+            .and_then(|first| infer_expr_type_inner(family, first, false, symbols, depth + 1))
             .map(|ty| widen_literal(family, &ty))
             .unwrap_or_else(|| "unknown".to_owned());
         return Some(match family {
@@ -123,7 +138,7 @@ pub(super) fn infer_expr_type(
                 continue;
             }
             if let Some((k, v)) = part.split_once(':') {
-                let fty = infer_expr_type(family, v, false, symbols)
+                let fty = infer_expr_type_inner(family, v, false, symbols, depth + 1)
                     .map(|ty| widen_literal(family, &ty))
                     .unwrap_or_else(|| "unknown".to_owned());
                 fields.push(format!("{}: {fty}", k.trim()));
@@ -137,7 +152,7 @@ pub(super) fn infer_expr_type(
     if family == LangFamily::TsJs
         && let Some((params, body)) = find_top_level_arrow(family, expr)
     {
-        let ret = infer_expr_type(family, body, false, symbols)
+        let ret = infer_expr_type_inner(family, body, false, symbols, depth + 1)
             .map(|ty| widen_literal(family, &ty))
             .unwrap_or_else(|| "void".to_owned());
         let formatted_params = if params.starts_with('(') {
@@ -160,7 +175,7 @@ pub(super) fn infer_expr_type(
             return sym.return_type.clone().or_else(|| sym.ty.clone());
         }
         if let Some((recv, method)) = callee.rsplit_once('.')
-            && let Some(recv_ty) = infer_expr_type(family, recv, false, symbols)
+            && let Some(recv_ty) = infer_expr_type_inner(family, recv, false, symbols, depth + 1)
             && let Some((_, ret)) = lookup_member(family, &recv_ty, method.trim())
         {
             return Some(ret);
@@ -172,7 +187,7 @@ pub(super) fn infer_expr_type(
     // Property access `recv.prop`.
     if let Some((recv, prop)) = expr.rsplit_once('.') {
         let prop = prop.trim();
-        if let Some(recv_ty) = infer_expr_type(family, recv, false, symbols)
+        if let Some(recv_ty) = infer_expr_type_inner(family, recv, false, symbols, depth + 1)
             && let Some((_, ty)) = lookup_member(family, &recv_ty, prop)
         {
             return Some(ty);

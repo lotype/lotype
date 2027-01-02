@@ -88,3 +88,15 @@ fn arrow_inference_ignores_nested_callbacks_and_non_arrow_lhs() {
         None
     );
 }
+
+#[test]
+fn infer_expr_type_caps_deep_recursion() {
+    let symbols = HashMap::new();
+    let deep_await = format!("{}1", "await ".repeat(200));
+    assert_eq!(
+        infer_expr_type(LangFamily::TsJs, &deep_await, false, &symbols),
+        None
+    );
+    let deep_array = format!("{}1{}", "[".repeat(200), "]".repeat(200));
+    assert!(infer_expr_type(LangFamily::TsJs, &deep_array, false, &symbols).is_some());
+}
