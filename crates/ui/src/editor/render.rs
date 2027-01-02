@@ -291,8 +291,10 @@ impl EditorView {
     /// The spans of a block with text being composed in it, which has the
     /// marks typed text would get, and where that text is.
     fn composed_spans(&self, shown: &Shown) -> Option<(Vec<Span>, Option<Range<usize>>)> {
-        let doc = self.editor.document();
-        let marked = shown.marked.clone().unwrap_or_default();
+        let doc = self.document_of(shown.block);
+        let Some(marked) = shown.marked.clone() else {
+            return Some((doc.spans(shown.block).ok()?, None));
+        };
         let after = shown.text.len() - marked.end;
         let len = doc.text_len(shown.block).ok()?;
         let mut spans = doc.spans_in(shown.block, 0..marked.start).ok()?;
