@@ -121,13 +121,13 @@ pub(super) fn parse_fn_decl(
         }
     }
 
-    let after_parens = rest[close + 1..].trim().trim_end_matches('{').trim();
+    let after_parens = rest[close + 1..].trim();
+    let after_parens = after_parens
+        .split_once('{')
+        .map_or(after_parens, |(ret, _)| ret)
+        .trim();
     let explicit_ret = if family == LangFamily::Go {
-        let ret = after_parens
-            .split_once('{')
-            .map_or(after_parens, |(ret, _)| ret)
-            .trim();
-        (!ret.is_empty()).then(|| ret.to_owned())
+        (!after_parens.is_empty()).then(|| after_parens.to_owned())
     } else {
         after_parens
             .strip_prefix(':')
@@ -321,10 +321,50 @@ pub(super) fn strip_trailing_comment_preserving_len(family: LangFamily, line: &s
         match ch {
             '"' | '\'' | '`' => in_quote = Some(ch),
             '/' if line[idx..].starts_with("//") => return &line[..idx],
+            '#' if family == LangFamily::Python => return &line[..idx],
             _ => {}
         }
     }
     line
+}
+
+/// Finds the opening `(` matching the final `)` of a call expression such as
+/// `countNames(getItems())` or `items.filter((s) => s.length > 0)`.
+pub(super) fn find_call_open_paren(family: LangFamily, expr: &str) -> Option<usize> {
+    let target_close = expr.len().checked_sub(1)?;
+    if expr.as_bytes().get(target_close) != Some(&b')') {
+        return None;
+    }
+    let mut in_quote: Option<char> = None;
+    let mut chars = expr.char_indices();
+    while let Some((idx, ch)) = chars.next() {
+        if let Some(q) = in_quote {
+            if ch == '\\' {
+                let _ = chars.next();
+            } else if ch == q {
+                in_quote = None;
+            }
+            continue;
+        }
+        if ch == '\'' && family == LangFamily::Rust {
+            if let Some(end) = rust_char_literal_end(expr, idx) {
+                for (next_idx, _) in chars.by_ref() {
+                    if next_idx + 1 >= end {
+                        break;
+                    }
+                }
+            }
+            continue;
+        }
+        match ch {
+            '"' | '\'' | '`' => in_quote = Some(ch),
+            '(' if find_matching_paren(family, expr, idx) == Some(target_close) => {
+                return Some(idx);
+            }
+            _ => {}
+        }
+    }
+    None
 }
 
 pub(super) fn find_matching_paren(family: LangFamily, input: &str, open: usize) -> Option<usize> {

@@ -8,6 +8,7 @@ use crate::twoslash::{CutKind, LineTag};
 pub(super) struct SourceLine<'a> {
     pub(super) start: usize,
     pub(super) text: &'a str,
+    pub(super) visible_len: usize,
     pub(super) directive_only: bool,
 }
 

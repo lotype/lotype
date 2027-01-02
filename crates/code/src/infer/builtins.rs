@@ -4,7 +4,7 @@ use std::collections::HashMap;
 
 use crate::analyzer::{CompletionItem, CompletionKind};
 use crate::infer::SymbolInfo;
-use crate::infer::decls::find_matching_paren;
+use crate::infer::decls::{find_call_open_paren, find_matching_paren};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum LangFamily {
@@ -167,9 +167,7 @@ fn infer_expr_type_inner(
         return sym.ty.clone();
     }
     // Function or method call `callee(...)`.
-    if let Some(open) = expr.rfind('(')
-        && expr.ends_with(')')
-    {
+    if let Some(open) = find_call_open_paren(family, expr) {
         let callee = expr[..open].trim();
         if let Some(sym) = symbols.get(callee) {
             return sym.return_type.clone().or_else(|| sym.ty.clone());

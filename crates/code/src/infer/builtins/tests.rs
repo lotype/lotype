@@ -68,7 +68,7 @@ fn arrow_inference_ignores_nested_callbacks_and_non_arrow_lhs() {
             false,
             &symbols
         ),
-        None
+        Some("string[]".to_owned())
     );
     assert_eq!(
         infer_expr_type(LangFamily::TsJs, "(a: number) => 1", false, &symbols),

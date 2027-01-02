@@ -62,10 +62,11 @@ impl BuiltInAnalyzer {
         // Pass 1: declarations, doc comments, interface/struct fields, and assignment checks.
         let mut pending_doc: Vec<String> = Vec::new();
         let mut in_jsdoc = false;
+        let mut in_block_comment = false;
         let mut active_type_body: Option<String> = None;
 
         for (line_idx, &raw_line) in lines.iter().enumerate() {
-            let trimmed = raw_line.trim();
+            let mut trimmed = raw_line.trim();
             if in_jsdoc {
                 if let Some(end_idx) = trimmed.find("*/") {
                     let text = trimmed[..end_idx].trim().trim_start_matches('*').trim();
@@ -73,13 +74,28 @@ impl BuiltInAnalyzer {
                         pending_doc.push(text.to_owned());
                     }
                     in_jsdoc = false;
+                    trimmed = trimmed[end_idx + 2..].trim();
+                    if trimmed.is_empty() {
+                        continue;
+                    }
                 } else {
                     let text = trimmed.trim_start_matches('*').trim();
                     if !text.is_empty() {
                         pending_doc.push(text.to_owned());
                     }
+                    continue;
                 }
-                continue;
+            }
+            if in_block_comment {
+                if let Some(end_idx) = trimmed.find("*/") {
+                    in_block_comment = false;
+                    trimmed = trimmed[end_idx + 2..].trim();
+                    if trimmed.is_empty() {
+                        continue;
+                    }
+                } else {
+                    continue;
+                }
             }
             let trimmed = if let Some(after_empty) = trimmed.strip_prefix("/**/") {
                 pending_doc.clear();
@@ -91,21 +107,36 @@ impl BuiltInAnalyzer {
             } else {
                 trimmed
             };
-            if let Some(after_open) = trimmed.strip_prefix("/**") {
+            let trimmed = if let Some(after_open) = trimmed.strip_prefix("/**") {
                 pending_doc.clear();
                 if let Some(end_idx) = after_open.find("*/") {
                     let text = after_open[..end_idx].trim();
                     if !text.is_empty() {
                         pending_doc.push(text.to_owned());
                     }
+                    let rest = after_open[end_idx + 2..].trim();
+                    if rest.is_empty() {
+                        continue;
+                    }
+                    rest
                 } else {
                     let text = after_open.trim();
                     if !text.is_empty() {
                         pending_doc.push(text.to_owned());
                     }
                     in_jsdoc = true;
+                    continue;
                 }
-                continue;
+            } else {
+                trimmed
+            };
+            if trimmed.starts_with("/*") && !trimmed.starts_with("/**") {
+                let mut local_block = false;
+                let masked = mask_block_comments(trimmed, &mut local_block);
+                in_block_comment = local_block;
+                if masked.trim().is_empty() {
+                    continue;
+                }
             }
             if let Some(rust_doc) = trimmed.strip_prefix("///") {
                 pending_doc.push(rust_doc.trim().to_owned());
@@ -116,6 +147,18 @@ impl BuiltInAnalyzer {
             }
             if trimmed.is_empty() {
                 pending_doc.clear();
+                continue;
+            }
+            let masked_decl = if trimmed.contains("/*") || trimmed.contains("*/") {
+                let mut local = false;
+                let m = mask_block_comments(trimmed, &mut local);
+                in_block_comment |= local;
+                Some(m)
+            } else {
+                None
+            };
+            let trimmed = masked_decl.as_deref().map_or(trimmed, str::trim);
+            if trimmed.is_empty() {
                 continue;
             }
 
@@ -172,14 +215,22 @@ impl BuiltInAnalyzer {
 
         // Pass 2: resolve identifier and member hovers across non-comment lines.
         let mut hovers = Vec::new();
+        let mut pass2_block = false;
         for (line_idx, &raw_line) in lines.iter().enumerate() {
             let trimmed_start = raw_line.trim_start();
-            if trimmed_start.starts_with("//")
-                || (trimmed_start.starts_with('#') && !trimmed_start.starts_with("#["))
+            if !pass2_block
+                && (trimmed_start.starts_with("//")
+                    || (trimmed_start.starts_with('#') && !trimmed_start.starts_with("#[")))
             {
                 continue;
             }
-            let code_slice = strip_trailing_comment_preserving_len(family, raw_line);
+            let masked = if pass2_block || raw_line.contains("/*") {
+                Some(mask_block_comments(raw_line, &mut pass2_block))
+            } else {
+                None
+            };
+            let source_line = masked.as_deref().unwrap_or(raw_line);
+            let code_slice = strip_trailing_comment_preserving_len(family, source_line);
             collect_line_hovers(
                 family,
                 code_slice,
@@ -312,9 +363,9 @@ fn collect_line_hovers(
             }
             let ident = &code_slice[start..end];
             let range: Range<usize> = line_start + start..line_start + end;
-            // Check member access `recv.ident` first.
+            // Check member access `recv.ident` first (skip `...spread` and `..` ranges).
             let before = code_slice[..start].trim_end();
-            if let Some(recv_part) = before.strip_suffix('.') {
+            if let Some(recv_part) = before.strip_suffix('.').filter(|r| !r.ends_with('.')) {
                 let recv: String = recv_part
                     .chars()
                     .rev()
@@ -361,4 +412,46 @@ fn collect_line_hovers(
         }
         idx += ch.len_utf8();
     }
+}
+
+fn mask_block_comments(line: &str, in_comment: &mut bool) -> String {
+    let mut out = String::with_capacity(line.len());
+    let mut in_quote: Option<char> = None;
+    let mut chars = line.char_indices().peekable();
+    while let Some((_, ch)) = chars.next() {
+        if *in_comment {
+            if ch == '*' && chars.peek().is_some_and(|&(_, next)| next == '/') {
+                let _ = chars.next();
+                out.push_str("  ");
+                *in_comment = false;
+            } else {
+                for _ in 0..ch.len_utf8() {
+                    out.push(' ');
+                }
+            }
+            continue;
+        }
+        if let Some(q) = in_quote {
+            out.push(ch);
+            if ch == '\\' {
+                if let Some((_, next)) = chars.next() {
+                    out.push(next);
+                }
+            } else if ch == q {
+                in_quote = None;
+            }
+            continue;
+        }
+        if ch == '/' && chars.peek().is_some_and(|&(_, next)| next == '*') {
+            let _ = chars.next();
+            out.push_str("  ");
+            *in_comment = true;
+            continue;
+        }
+        if matches!(ch, '"' | '\'' | '`') {
+            in_quote = Some(ch);
+        }
+        out.push(ch);
+    }
+    out
 }
