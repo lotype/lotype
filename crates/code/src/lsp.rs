@@ -15,7 +15,7 @@ use std::pin::Pin;
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex, mpsc};
 use std::task::{Context, Poll, Waker};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
@@ -33,6 +33,8 @@ use transport::StdinWriter;
 
 const LSP_RESPONSE_TIMEOUT: Duration = Duration::from_secs(5);
 const LSP_QUEUE_CAPACITY: usize = 32;
+const LSP_RESTART_INITIAL_BACKOFF: Duration = Duration::from_secs(1);
+const LSP_RESTART_MAX_BACKOFF: Duration = Duration::from_secs(30);
 
 /// Command-line configuration for launching a stdio LSP server for a language.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -199,13 +201,29 @@ impl Drop for LspSession {
 
 fn run_lsp_worker(config: LspServerConfig, rx: mpsc::Receiver<(AnalysisRequest, ReplySlot)>) {
     let mut session: Option<LspSession> = None;
+    let mut restart_after: Option<Instant> = None;
+    let mut restart_failures: u32 = 0;
     while let Ok((request, slot)) = rx.recv() {
         if Arc::strong_count(&slot) == 1 {
             continue;
         }
         let mut analysis = BuiltInAnalyzer::analyze_sync(&request);
-        if session.is_none() {
-            session = start_session(&config).ok();
+        if session.is_none() && restart_after.is_none_or(|t| Instant::now() >= t) {
+            match start_session(&config) {
+                Ok(sess) => {
+                    session = Some(sess);
+                    restart_after = None;
+                    restart_failures = 0;
+                }
+                Err(_) => {
+                    restart_failures = restart_failures.saturating_add(1);
+                    let shift = (restart_failures - 1).min(5);
+                    let delay = LSP_RESTART_INITIAL_BACKOFF
+                        .saturating_mul(1u32 << shift)
+                        .min(LSP_RESTART_MAX_BACKOFF);
+                    restart_after = Some(Instant::now() + delay);
+                }
+            }
         }
         let lsp_result = session
             .as_mut()
@@ -307,7 +325,7 @@ fn start_session(config: &LspServerConfig) -> Result<LspSession, String> {
         config: config.clone(),
     };
     let root_uri = path_to_file_uri(&sess.workspace);
-    let _ = sess.request(
+    let init = sess.request(
         "initialize",
         json!({
             "processId": std::process::id(),
@@ -320,8 +338,16 @@ fn start_session(config: &LspServerConfig) -> Result<LspSession, String> {
             }
         }),
     )?;
+    if let RpcOutcome::RpcError(err) = init {
+        return Err(err);
+    }
     sess.notify("initialized", json!({}))?;
     Ok(sess)
+}
+
+enum RpcOutcome {
+    Ok(Value),
+    RpcError(String),
 }
 
 fn query_session(
@@ -363,13 +389,16 @@ fn query_session(
         if cancelled() {
             return Ok(out);
         }
-        let resp = sess.request(
+        let RpcOutcome::Ok(resp) = sess.request(
             "textDocument/hover",
             json!({
                 "textDocument": { "uri": uri },
                 "position": { "line": query.line, "character": lsp_character(&req.code, query.line, query.character) }
             }),
-        )?;
+        )?
+        else {
+            continue;
+        };
         if let Some((sig, docs)) = extract_hover(&resp) {
             out.queries.push((query.target_range.clone(), sig.clone()));
             out.hovers.push(HoverAnnotation {
@@ -385,13 +414,16 @@ fn query_session(
         if cancelled() {
             return Ok(out);
         }
-        let resp = sess.request(
+        let RpcOutcome::Ok(resp) = sess.request(
             "textDocument/completion",
             json!({
                 "textDocument": { "uri": uri },
                 "position": { "line": comp.line, "character": lsp_character(&req.code, comp.line, comp.character) }
             }),
-        )?;
+        )?
+        else {
+            continue;
+        };
         let items = extract_completions(&resp, &comp.prefix);
         if !items.is_empty() {
             out.completions.push((comp.offset, items));
@@ -406,13 +438,18 @@ impl LspSession {
         self.send(&msg)
     }
 
-    fn request(&mut self, method: &str, params: Value) -> Result<Value, String> {
+    fn request(&mut self, method: &str, params: Value) -> Result<RpcOutcome, String> {
         let id = self.next_id;
         self.next_id += 1;
         let msg = json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params });
         self.send(&msg)?;
+        let deadline = Instant::now() + LSP_RESPONSE_TIMEOUT;
         for _ in 0..64 {
-            let incoming = self.responses.recv_timeout(LSP_RESPONSE_TIMEOUT).map_err(
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return Err("LSP response timed out".to_owned());
+            }
+            let incoming = self.responses.recv_timeout(remaining).map_err(
                 |error| match error {
                     mpsc::RecvTimeoutError::Timeout => "LSP response timed out".to_owned(),
                     mpsc::RecvTimeoutError::Disconnected => "LSP response stream closed".to_owned(),
@@ -422,9 +459,11 @@ impl LspSession {
                 && incoming.get("id").and_then(Value::as_i64) == Some(id)
             {
                 if let Some(error) = incoming.get("error") {
-                    return Err(format!("LSP request failed: {error}"));
+                    return Ok(RpcOutcome::RpcError(format!("LSP request failed: {error}")));
                 }
-                return Ok(incoming.get("result").cloned().unwrap_or(Value::Null));
+                return Ok(RpcOutcome::Ok(
+                    incoming.get("result").cloned().unwrap_or(Value::Null),
+                ));
             }
         }
         Err("LSP response limit exceeded".into())
