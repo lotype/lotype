@@ -68,9 +68,15 @@ impl Document {
     /// a copy of a block selection holds.
     pub fn slice_blocks(&self, blocks: &[BlockId]) -> Result<Document> {
         let mut slice = Document::new(self.schema().clone());
+        let mut to_lift = Vec::new();
         for block in self.outermost(blocks)? {
             let index = slice.children(None)?.len();
-            slice.copy_block(self, block, None, index)?;
+            slice.copy_block(self, block, None, index, &mut to_lift)?;
+        }
+        for block in to_lift {
+            if slice.contains(block) {
+                slice.lift_to_top(block)?;
+            }
         }
         Ok(slice)
     }
@@ -105,9 +111,17 @@ impl Document {
     ) -> Result<Vec<BlockId>> {
         self.batch(|doc| {
             let mut made = Vec::new();
+            let mut to_lift = Vec::new();
             for block in other.children(None)? {
-                if let Some(copy) = doc.copy_block(other, block, parent, index + made.len())? {
+                if let Some(copy) =
+                    doc.copy_block(other, block, parent, index + made.len(), &mut to_lift)?
+                {
                     made.push(copy);
+                }
+            }
+            for block in to_lift {
+                if doc.contains(block) {
+                    doc.lift_to_top(block)?;
                 }
             }
             Ok(made)
@@ -120,6 +134,7 @@ impl Document {
         block: BlockId,
         parent: Option<BlockId>,
         index: usize,
+        to_lift: &mut Vec<BlockId>,
     ) -> Result<Option<BlockId>> {
         let block_type = other.block_type(block)?;
         let known = self.schema().block_spec(&block_type).is_some();
@@ -134,9 +149,12 @@ impl Document {
             return Ok(None);
         }
         let copy = match self.insert_block(parent, index, &block_type) {
-            // A heading goes in no block: one pasted into a nest is made
-            // there for the paste to lift out, as one a peer nested stays.
-            Err(Error::TopLevelOnly(_)) => self.create_block(parent, index, &block_type)?,
+            // A heading goes in no block: record it to lift out once the copy finishes.
+            Err(Error::TopLevelOnly(_)) => {
+                let copy = self.create_block(parent, index, &block_type)?;
+                to_lift.push(copy);
+                copy
+            }
             copy => copy?,
         };
         for (key, value) in other.attrs(block)? {
@@ -150,7 +168,10 @@ impl Document {
         if self.check_allows_children(Some(copy)).is_ok() {
             let mut index = 0;
             for child in other.children(Some(block))? {
-                index += usize::from(self.copy_block(other, child, Some(copy), index)?.is_some());
+                index += usize::from(
+                    self.copy_block(other, child, Some(copy), index, to_lift)?
+                        .is_some(),
+                );
             }
         }
         Ok(Some(copy))

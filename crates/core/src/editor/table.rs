@@ -44,8 +44,14 @@ fn remove_table(doc: &mut Document, table: BlockId) -> Result<Option<Selection>>
     }
     doc.remove_block(table)?;
     let caret = match (after, before) {
-        (Some(after), _) => Pos::new(after, 0),
-        (None, Some(before)) => Pos::new(before, doc.text_len(before)?),
+        (Some(after), _) => {
+            doc.remove_if_emptied(parent)?;
+            Pos::new(after, 0)
+        }
+        (None, Some(before)) => {
+            doc.remove_if_emptied(parent)?;
+            Pos::new(before, doc.text_len(before)?)
+        }
         (None, None) => Pos::new(doc.create_block(parent, index, &doc.text_block()?)?, 0),
     };
     Ok(Some(Selection::caret(caret)))

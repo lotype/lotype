@@ -10,9 +10,10 @@ mod style;
 
 use parse::{Token, attr, decode_entities, heading_level, is_block_tag, tokenize};
 use style::{
-    append_collapsed, append_inline_fragment, collapse_newlines, extract_language,
-    format_inline_code, format_link_dest, is_bold, is_italic, is_strike, join_blocks,
-    join_list_blocks, longest_run, normalize_block_text, wrap_marker,
+    append_collapsed, append_inline_fragment, collapse_newlines, escape_link_label,
+    extract_language, format_inline_code, format_link_dest, has_scheme_ignore_ascii_case, is_bold,
+    is_italic, is_strike, join_blocks, join_list_blocks, longest_run, normalize_block_text,
+    wrap_marker,
 };
 
 const MAX_HTML_DEPTH: usize = 64;
@@ -47,6 +48,7 @@ struct Converter<'a> {
     tokens: &'a [Token<'a>],
     pos: usize,
     rich: bool,
+    open: Vec<&'a str>,
 }
 
 impl<'a> Converter<'a> {
@@ -55,12 +57,25 @@ impl<'a> Converter<'a> {
             tokens,
             pos: 0,
             rich: false,
+            open: Vec::new(),
         }
     }
 
-    fn render_blocks(&mut self, stop_at: Option<&str>, depth: usize) -> Vec<String> {
+    fn closes_ancestor(&self, name: &str, stop_at: Option<&str>) -> bool {
+        let skip = usize::from(stop_at.is_some());
+        self.open
+            .iter()
+            .rev()
+            .skip(skip)
+            .any(|ancestor| *ancestor == name)
+    }
+
+    fn render_blocks(&mut self, stop_at: Option<&'a str>, depth: usize) -> Vec<String> {
         if depth > MAX_HTML_DEPTH {
             return Vec::new();
+        }
+        if let Some(tag) = stop_at {
+            self.open.push(tag);
         }
         let mut blocks = Vec::new();
         let mut inline = String::new();
@@ -76,10 +91,14 @@ impl<'a> Converter<'a> {
         while let Some(tok) = self.tokens.get(self.pos) {
             match tok {
                 Token::End(name) => {
-                    self.pos += 1;
                     if stop_at == Some(name.as_str()) {
+                        self.pos += 1;
                         break;
                     }
+                    if self.closes_ancestor(name, stop_at) {
+                        break;
+                    }
+                    self.pos += 1;
                 }
                 Token::Text(t) => {
                     append_collapsed(&mut inline, &decode_entities(t));
@@ -102,12 +121,15 @@ impl<'a> Converter<'a> {
             }
         }
         flush_inline(&mut inline, &mut blocks);
+        if stop_at.is_some() {
+            self.open.pop();
+        }
         blocks
     }
 
     fn handle_block(
         &mut self,
-        name: &str,
+        name: &'a str,
         attrs: &[(String, String)],
         self_closing: bool,
         depth: usize,
@@ -182,10 +204,11 @@ impl<'a> Converter<'a> {
         }
     }
 
-    fn render_inline_until(&mut self, stop_at: &str, depth: usize) -> String {
+    fn render_inline_until(&mut self, stop_at: &'a str, depth: usize) -> String {
         if depth > MAX_HTML_DEPTH {
             return String::new();
         }
+        self.open.push(stop_at);
         let mut out = String::new();
         while let Some(tok) = self.tokens.get(self.pos) {
             match tok {
@@ -193,7 +216,12 @@ impl<'a> Converter<'a> {
                     self.pos += 1;
                     break;
                 }
-                Token::End(_) => self.pos += 1,
+                Token::End(name) => {
+                    if self.closes_ancestor(name, Some(stop_at)) {
+                        break;
+                    }
+                    self.pos += 1;
+                }
                 Token::Text(t) => {
                     append_collapsed(&mut out, &decode_entities(t));
                     self.pos += 1;
@@ -216,6 +244,7 @@ impl<'a> Converter<'a> {
                 }
             }
         }
+        self.open.pop();
         out
     }
 
@@ -236,10 +265,10 @@ impl<'a> Converter<'a> {
             "br" => return "\n".to_owned(),
             "img" => {
                 let src = attr(attrs, "src").unwrap_or("").trim();
-                if src.is_empty() || src.starts_with("data:") {
+                if src.is_empty() || has_scheme_ignore_ascii_case(src, "data:") {
                     return String::new();
                 }
-                let alt = attr(attrs, "alt").unwrap_or("").trim().replace(']', "\\]");
+                let alt = escape_link_label(attr(attrs, "alt").unwrap_or("").trim());
                 self.rich = true;
                 return format!("![{alt}]({})", format_link_dest(src));
             }
@@ -275,11 +304,11 @@ impl<'a> Converter<'a> {
             let href = attr(attrs, "href").unwrap_or("").trim();
             let inner = self.render_inline_until("a", depth + 1);
             let label = inner.trim();
-            if href.is_empty() || href.starts_with("javascript:") {
+            if href.is_empty() || has_scheme_ignore_ascii_case(href, "javascript:") {
                 return inner;
             }
             self.rich = true;
-            let text = if label.is_empty() { href } else { label };
+            let text = escape_link_label(if label.is_empty() { href } else { label });
             return format!("[{text}]({})", format_link_dest(href));
         }
 
@@ -388,12 +417,22 @@ impl<'a> Converter<'a> {
         Some(format!("{fence}{info}\n{body}\n{fence}"))
     }
 
-    fn render_list(&mut self, tag: &str, ordered: bool, mut index: usize, depth: usize) -> String {
+    fn render_list(
+        &mut self,
+        tag: &'a str,
+        ordered: bool,
+        mut index: usize,
+        depth: usize,
+    ) -> String {
+        self.open.push(tag);
         let mut items = Vec::new();
         while let Some(tok) = self.tokens.get(self.pos) {
             match tok {
                 Token::End(name) if name == tag => {
                     self.pos += 1;
+                    break;
+                }
+                Token::End(name) if self.closes_ancestor(name, Some(tag)) => {
                     break;
                 }
                 Token::Start {
@@ -431,15 +470,20 @@ impl<'a> Converter<'a> {
                 _ => self.pos += 1,
             }
         }
+        self.open.pop();
         items.join("\n")
     }
 
     fn render_table(&mut self, depth: usize) -> String {
+        self.open.push("table");
         let mut rows: Vec<Vec<String>> = Vec::new();
         while let Some(tok) = self.tokens.get(self.pos) {
             match tok {
                 Token::End(name) if name == "table" => {
                     self.pos += 1;
+                    break;
+                }
+                Token::End(name) if self.closes_ancestor(name, Some("table")) => {
                     break;
                 }
                 Token::Start {
@@ -457,6 +501,7 @@ impl<'a> Converter<'a> {
                 _ => self.pos += 1,
             }
         }
+        self.open.pop();
         let cols = rows.iter().map(Vec::len).max().unwrap_or(0);
         if rows.is_empty() || cols == 0 {
             return String::new();
@@ -477,11 +522,15 @@ impl<'a> Converter<'a> {
     }
 
     fn render_table_row(&mut self, depth: usize) -> Vec<String> {
+        self.open.push("tr");
         let mut cells = Vec::new();
         while let Some(tok) = self.tokens.get(self.pos) {
             match tok {
                 Token::End(name) if name == "tr" => {
                     self.pos += 1;
+                    break;
+                }
+                Token::End(name) if self.closes_ancestor(name, Some("tr")) => {
                     break;
                 }
                 Token::Start {
@@ -499,6 +548,7 @@ impl<'a> Converter<'a> {
                 _ => self.pos += 1,
             }
         }
+        self.open.pop();
         cells
     }
 }

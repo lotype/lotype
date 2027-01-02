@@ -25,8 +25,12 @@ pub(super) struct Node {
 
 impl Node {
     fn new(block_type: &'static str) -> Self {
+        Self::new_cow(block_type.into())
+    }
+
+    pub(super) fn new_cow(block_type: Cow<'static, str>) -> Self {
         Self {
-            block_type: block_type.into(),
+            block_type,
             attrs: Vec::new(),
             spans: Vec::new(),
             children: Vec::new(),
@@ -84,6 +88,7 @@ pub(super) struct Reader {
     opened: Vec<usize>,
     described: Option<Description>,
     in_file_link: bool,
+    text_block: Cow<'static, str>,
     display_math: Option<String>,
     inline_math: Option<(String, String)>,
     has_toggle: bool,
@@ -99,6 +104,10 @@ const LINK: usize = 3;
 impl Reader {
     pub(super) fn for_schema(schema: &Schema) -> Self {
         Self {
+            text_block: schema
+                .text_block()
+                .map(|name| Cow::Owned(name.to_owned()))
+                .unwrap_or(Cow::Borrowed(block::PARAGRAPH)),
             display_math: schema
                 .display_math_block()
                 .map(|spec| spec.name().to_owned()),
@@ -108,6 +117,10 @@ impl Reader {
             has_toggle: schema.block_spec(block::TOGGLE_LIST_ITEM).is_some(),
             ..Self::default()
         }
+    }
+
+    fn text_node(&self) -> Node {
+        Node::new_cow(self.text_block.clone())
     }
 
     fn active_marks(&self, code: bool) -> BTreeMap<String, Value> {
@@ -133,7 +146,8 @@ impl Reader {
             return;
         }
         if self.leaf.is_none() {
-            self.open(Node::new(block::PARAGRAPH));
+            let node = self.text_node();
+            self.open(node);
         }
         let marks = self.active_marks(false);
         let atom = Atom::new(name).attr(&attr, text);
@@ -161,7 +175,7 @@ impl Reader {
             return;
         }
         if let Some(leaf) = &self.leaf
-            && leaf.node.block_type == block::PARAGRAPH
+            && leaf.node.block_type == self.text_block
             && leaf.node.spans.is_empty()
             && leaf.media.is_none()
             && !leaf.heading
@@ -213,7 +227,8 @@ impl Reader {
             return;
         }
         if self.leaf.is_none() {
-            self.open(Node::new(block::PARAGRAPH));
+            let node = self.text_node();
+            self.open(node);
         }
         // Not from every open mark: emphasis can nest as deep as the text is long.
         let mut marks: BTreeMap<String, Value> = BTreeMap::new();
@@ -254,12 +269,16 @@ impl Reader {
 
     fn start(&mut self, tag: Tag, markdown: &str, range: Range<usize>) {
         match tag {
-            Tag::Paragraph => self.open(Node::new(block::PARAGRAPH)),
+            Tag::Paragraph => {
+                let node = self.text_node();
+                self.open(node);
+            }
             // A heading goes in no list item, quote or alert: there it is
             // read as a paragraph, the text of a list item where it leads.
             Tag::Heading { .. } if self.nested() => {
                 self.cancel_pending_toggle();
-                self.open(Node::new(block::PARAGRAPH));
+                let node = self.text_node();
+                self.open(node);
                 if let Some(leaf) = &mut self.leaf {
                     leaf.heading = true;
                 }
@@ -280,7 +299,8 @@ impl Reader {
             }
             Tag::HtmlBlock => {
                 self.cancel_pending_toggle();
-                self.open(Node::new(block::PARAGRAPH));
+                let node = self.text_node();
+                self.open(node);
             }
             Tag::BlockQuote(kind) => self.enter(Container::Quote(kind)),
             Tag::List(start) => {
@@ -377,12 +397,13 @@ impl Reader {
         let Some((container, mut nodes)) = self.stack.pop() else {
             return;
         };
+        let text_block = self.text_block.clone();
         // The first paragraph is the text of a list item or a quote.
         let mut lead = |block_type| {
             let mut node = Node::new(block_type);
             if nodes
                 .first()
-                .is_some_and(|first| first.block_type == block::PARAGRAPH)
+                .is_some_and(|first| first.block_type == text_block)
             {
                 node.spans = nodes.remove(0).spans;
             }

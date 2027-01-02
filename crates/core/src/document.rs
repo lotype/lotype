@@ -162,10 +162,10 @@ impl Document {
         block_type: &str,
     ) -> Result<BlockId> {
         self.check_allows_children(parent)?;
-        self.check_place(parent, block_type)?;
         if self.slot(parent)?.1 == MAX_DEPTH {
             return Err(Error::TooDeep);
         }
+        self.check_place(parent, block_type)?;
         self.create_block(parent, index, block_type)
     }
 
@@ -228,7 +228,8 @@ impl Document {
         index: usize,
     ) -> Result<()> {
         self.check_allows_children(parent)?;
-        let block_type = self.block_type(block).unwrap_or_default();
+        self.live(block)?;
+        let block_type = self.block_type(block)?;
         self.check_place(parent, &block_type)?;
         // A row keeps to its table: its cells are those of that table's columns.
         if block_type == ROW && self.parent(block)? != parent {

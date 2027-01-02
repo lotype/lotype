@@ -329,8 +329,9 @@ impl Editor {
             } else if doc.spec(target)?.allows_children() {
                 doc.create_block(Some(target), 0, &doc.text_block()?)?
             } else {
+                let target_parent = doc.parent(target)?;
                 let below = doc.index_of(target)? + 1;
-                doc.create_block(parent, below, &doc.text_block()?)?
+                doc.create_block(target_parent, below, &doc.text_block()?)?
             };
             Ok(Some(Selection::caret(Pos::new(caret, 0))))
         })

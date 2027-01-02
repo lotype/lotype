@@ -72,7 +72,14 @@ impl Editor {
                 .is_ok_and(|spec| spec.allows_boolean())
         };
         match rules::mark_rule(typed) {
-            Some(rule) if on_off(rule.mark) => {
+            Some(rule)
+                if on_off(rule.mark)
+                    && !self
+                        .doc
+                        .spans_in(block, rule.open.start..rule.close.end)?
+                        .iter()
+                        .any(|span| span.marks.contains_key(mark::CODE)) =>
+            {
                 self.mark_typed(block, rule)?;
                 self.note_rule();
                 Ok(())
@@ -141,9 +148,10 @@ impl Editor {
         attr_key: &str,
     ) -> Result<()> {
         let start = rule.replace.start;
-        let marks = self
+        let mut marks = self
             .doc
             .marks_in(Pos::new(block, start), Pos::new(block, rule.replace.end))?;
+        self.doc.fit_mark_map(&mut marks);
         let atom = Atom::new(atom_name).attr(attr_key, rule.tex);
         let span = Span::atom(atom, marks);
         let caret = Pos::new(block, start + OBJECT.len_utf8());
