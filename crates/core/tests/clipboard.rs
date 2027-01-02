@@ -276,10 +276,7 @@ fn paste_document_on_block_selection_preserves_attributes() {
     assert_eq!(doc.text(ids[0]).unwrap(), "first");
     assert_eq!(doc.text(ids[1]).unwrap(), "copied");
     assert_eq!(doc.text(ids[2]).unwrap(), "second");
-    assert_eq!(
-        doc.attr(ids[1], "text_color").unwrap(),
-        Some("blue".into())
-    );
+    assert_eq!(doc.attr(ids[1], "text_color").unwrap(), Some("blue".into()));
     assert_eq!(
         doc.attr(ids[1], "text_alignment").unwrap(),
         Some("center".into())
