@@ -223,6 +223,46 @@ async fn negotiates_schema_manifest_and_merges_foreign_marks() {
 }
 
 #[tokio::test]
+async fn reader_with_manifest_stays_connected_and_receives_writer_manifest() {
+    let (addr, _) = spawn_relay().await;
+    let url = ws_url(addr, "manifest-reader-room");
+
+    let writer_schema =
+        Schema::builtin().mark(MarkSpec::new("highlight", Expand::After).with_value());
+    let writer_manifest = SchemaManifest::from_schema(&writer_schema);
+    let (seed, _) = build(blocks![p!["readable"]]);
+    let mut writer = TestClient::start(url.clone(), "writer", seed, Some(writer_manifest));
+    writer.until(|c| c.negotiated.is_some()).await;
+
+    let reader_schema = Schema::builtin();
+    let reader_manifest = SchemaManifest::from_schema(&reader_schema);
+    let mut reader = TestClient::start(
+        url,
+        "reader",
+        Document::new(reader_schema),
+        Some(reader_manifest),
+    );
+
+    let expected = writer.text();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while reader.text() != expected || reader.manifests.is_empty() {
+            tokio::select! {
+                _ = writer.step() => {}
+                _ = reader.step() => {}
+            }
+        }
+    })
+    .await
+    .expect("reader with manifest should sync without PolicyClosed");
+    assert!(!reader.statuses.contains(&SyncStatus::PolicyClosed));
+    let diff = reader.doc.schema_diff(reader.manifests.last().unwrap());
+    assert_eq!(diff.unknown_marks, ["highlight"]);
+
+    reader.close().await;
+    writer.close().await;
+}
+
+#[tokio::test]
 async fn stops_retrying_on_401_426_and_1008() {
     let (addr, _) = spawn_relay().await;
     let url = ws_url(addr, "auth-check");
