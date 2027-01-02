@@ -5,13 +5,14 @@
 //! their hover/completion results with [`BuiltInAnalyzer`] fallback.
 
 mod protocol;
+mod transport;
 
 use std::collections::HashMap;
 use std::future::Future;
 use std::io::BufReader;
 use std::path::PathBuf;
 use std::pin::Pin;
-use std::process::{Child, ChildStdin, Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex, mpsc};
 use std::task::{Context, Poll, Waker};
 use std::time::Duration;
@@ -26,8 +27,9 @@ use crate::infer::BuiltInAnalyzer;
 use crate::languages::canonical_language;
 use protocol::{
     IncomingFrame, classify_frame, create_private_workspace, extract_hover, path_to_file_uri,
-    read_msg, sanitize_path_token, write_msg, write_null_response, write_private_file,
+    read_msg, sanitize_path_token, write_private_file,
 };
+use transport::StdinWriter;
 
 const LSP_RESPONSE_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -171,7 +173,7 @@ impl CodeAnalyzer for LspAnalyzer {
 
 struct LspSession {
     child: Child,
-    stdin: Arc<Mutex<ChildStdin>>,
+    stdin: StdinWriter,
     responses: mpsc::Receiver<Result<Value, String>>,
     workspace: PathBuf,
     next_id: i64,
@@ -243,7 +245,7 @@ fn start_session(config: &LspServerConfig) -> Result<LspSession, String> {
             return Err(err.to_string());
         }
     };
-    let stdin = Arc::new(Mutex::new(child.stdin.take().ok_or("missing stdin")?));
+    let stdin = StdinWriter::spawn(child.stdin.take().ok_or("missing stdin")?);
     let stdout = child.stdout.take().ok_or("missing stdout")?;
     let (response_tx, responses) = mpsc::channel();
     let reply_stdin = stdin.clone();
@@ -258,10 +260,7 @@ fn start_session(config: &LspServerConfig) -> Result<LspSession, String> {
                         }
                     }
                     IncomingFrame::ServerRequest { id } => {
-                        let mut guard = reply_stdin
-                            .lock()
-                            .unwrap_or_else(std::sync::PoisonError::into_inner);
-                        let _ = write_null_response(&mut *guard, &id);
+                        reply_stdin.try_reply(id);
                     }
                     IncomingFrame::Notification => {}
                 },
@@ -397,11 +396,7 @@ impl LspSession {
     }
 
     fn send(&mut self, msg: &Value) -> Result<(), String> {
-        let mut guard = self
-            .stdin
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        write_msg(&mut *guard, msg)
+        self.stdin.send_timed(msg, LSP_RESPONSE_TIMEOUT)
     }
 }
 
