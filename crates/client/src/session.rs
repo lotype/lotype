@@ -284,7 +284,9 @@ where
     }
 
     let mut parts = SyncParts::default();
-    let mut pending_manifest = schema_manifest.then_some(config.manifest.as_ref()).flatten();
+    let mut pending_manifest = schema_manifest
+        .then_some(config.manifest.as_ref())
+        .flatten();
     loop {
         tokio::select! {
             _ = events.closed() => return SessionExit::Disconnected,
