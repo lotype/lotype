@@ -7,6 +7,7 @@
 
 mod session;
 
+use std::fmt;
 use std::time::Duration;
 
 use lotype_core::{SchemaManifest, Version};
@@ -26,7 +27,7 @@ pub const DEFAULT_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 pub const DEFAULT_SEND_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Configuration for a [`connect`] sync session.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct ClientConfig {
     /// Full WebSocket endpoint URL for the target document (for example, `ws://127.0.0.1:8080/docs/my-page`).
     pub url: String,
@@ -91,6 +92,28 @@ impl ClientConfig {
         self.connect_timeout = connect;
         self.send_timeout = send;
         self
+    }
+}
+
+impl fmt::Debug for ClientConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let token = if self.token.is_empty() {
+            ""
+        } else {
+            "[REDACTED]"
+        };
+        f.debug_struct("ClientConfig")
+            .field("url", &self.url)
+            .field("token", &token)
+            .field("manifest", &self.manifest)
+            .field("protocol_version", &self.protocol_version)
+            .field("part_size_bytes", &self.part_size_bytes)
+            .field("max_update_bytes", &self.max_update_bytes)
+            .field("initial_backoff", &self.initial_backoff)
+            .field("max_backoff", &self.max_backoff)
+            .field("connect_timeout", &self.connect_timeout)
+            .field("send_timeout", &self.send_timeout)
+            .finish()
     }
 }
 
@@ -238,5 +261,22 @@ pub fn connect(config: ClientConfig) -> SyncHandle {
         commands: cmd_tx,
         disconnect: disconnect_tx,
         task,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ClientConfig;
+
+    #[test]
+    fn client_config_debug_redacts_token() {
+        let cfg = ClientConfig::new("ws://localhost/doc", "super-secret-token");
+        let rendered = format!("{cfg:?}");
+        assert!(!rendered.contains("super-secret-token"));
+        assert!(rendered.contains("[REDACTED]"));
+
+        let empty = ClientConfig::new("ws://localhost/doc", "");
+        let rendered_empty = format!("{empty:?}");
+        assert!(!rendered_empty.contains("[REDACTED]"));
     }
 }
