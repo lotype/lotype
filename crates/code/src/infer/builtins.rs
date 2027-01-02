@@ -4,6 +4,7 @@ use std::collections::HashMap;
 
 use crate::analyzer::{CompletionItem, CompletionKind};
 use crate::infer::SymbolInfo;
+use crate::infer::decls::find_matching_paren;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum LangFamily {
@@ -318,9 +319,17 @@ pub(super) fn lookup_member(
     for item in builtin_members_for_type(family, receiver_ty) {
         if item.label == member {
             let detail = item.detail.unwrap_or_else(|| "unknown".to_owned());
-            let ret = detail
-                .rsplit_once(':')
-                .or_else(|| detail.rsplit_once("->"))
+            let tail = if item.kind == CompletionKind::Function
+                && detail.starts_with('(')
+                && let Some(close) = find_matching_paren(family, &detail, 0)
+            {
+                &detail[close + 1..]
+            } else {
+                detail.as_str()
+            };
+            let ret = tail
+                .rsplit_once("->")
+                .or_else(|| tail.rsplit_once(':'))
                 .map_or_else(|| detail.clone(), |(_, r)| r.trim().to_owned());
             let prefix = match item.kind {
                 CompletionKind::Function => "(method)",
@@ -474,5 +483,20 @@ fn method(name: &str, detail: &str) -> CompletionItem {
         label: name.to_owned(),
         kind: CompletionKind::Function,
         detail: Some(detail.to_owned()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lookup_member_parses_rust_and_ts_return_types_past_params() {
+        let (_, ret) = lookup_member(LangFamily::Rust, "&str", "contains").unwrap();
+        assert_eq!(ret, "bool");
+        let (_, ret) = lookup_member(LangFamily::Rust, "Vec<i32>", "push").unwrap();
+        assert_eq!(ret, "()");
+        let (_, ret) = lookup_member(LangFamily::TsJs, "string[]", "filter").unwrap();
+        assert_eq!(ret, "string[]");
     }
 }
