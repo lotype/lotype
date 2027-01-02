@@ -71,10 +71,17 @@ fn danger_button(id: &'static str, label: &'static str, cx: &App) -> Button {
 /// Whether opening `url` stays on the web or in mail: a peer's link must not
 /// launch whatever other application a scheme names.
 fn opens_safely(url: &str) -> bool {
-    let url = url.to_ascii_lowercase();
-    ["https://", "http://", "mailto:"]
-        .iter()
-        .any(|scheme| url.starts_with(scheme))
+    if url
+        .chars()
+        .any(|c| c.is_ascii_control() || c.is_ascii_whitespace())
+    {
+        return false;
+    }
+    if super::media::web_address(url) {
+        return true;
+    }
+    url::Url::parse(url)
+        .is_ok_and(|parsed| parsed.scheme() == "mailto" && !parsed.path().is_empty())
 }
 
 impl EditorView {
@@ -339,9 +346,18 @@ mod tests {
     #[test]
     fn only_web_and_mail_addresses_open() {
         assert!(opens_safely("https://lotype.dev"));
+        assert!(opens_safely("http://example.com/path?a=1"));
         assert!(opens_safely("MAILTO:ann@example.com"));
+        assert!(opens_safely("mailto:ann@example.com?subject=hi"));
         assert!(!opens_safely("javascript:alert(1)"));
         assert!(!opens_safely("file:///etc/passwd"));
         assert!(!opens_safely("ssh://host"));
+        assert!(!opens_safely("https:///etc/passwd"));
+        assert!(!opens_safely("https://\\evil.com"));
+        assert!(!opens_safely("https://"));
+        assert!(!opens_safely("http://example.com\nfoo"));
+        assert!(!opens_safely("http://example.com foo"));
+        assert!(!opens_safely("mailto:"));
+        assert!(!opens_safely("mailto:\nann@example.com"));
     }
 }
