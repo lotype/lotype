@@ -301,11 +301,8 @@ pub(crate) fn build_text_decoration(
             });
         }
     }
-    let visible_files: Vec<_> = parsed
-        .files
-        .iter()
-        .filter(|file| !(fold && parsed.is_cut_line(file.header_line + 1)))
-        .collect();
+    let total_lines = text.split('\n').count();
+    let visible_files = visible_virtual_files(parsed, total_lines, fold);
     if !fold || visible_files.len() > 1 {
         for file in visible_files {
             interlines.push(Interline {
@@ -426,4 +423,62 @@ fn diagnostic_is_cut(
         .filter(|&&b| b == b'\n')
         .count();
     parsed.is_cut_line(target_line)
+}
+
+fn visible_virtual_files(
+    parsed: &ParsedCode,
+    total_lines: usize,
+    fold: bool,
+) -> Vec<&crate::analyzer::VirtualFile> {
+    if !fold {
+        return parsed.files.iter().collect();
+    }
+    parsed
+        .files
+        .iter()
+        .enumerate()
+        .filter(|(idx, file)| {
+            if parsed.is_cut_line(file.header_line) {
+                return false;
+            }
+            let body_start = file.header_line.saturating_add(1);
+            let body_end = parsed
+                .files
+                .get(idx + 1)
+                .map_or(total_lines, |next| next.header_line);
+            if body_start < body_end {
+                (body_start..body_end).any(|line| !parsed.is_cut_line(line))
+            } else {
+                true
+            }
+        })
+        .map(|(_, file)| file)
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::twoslash::parse_code_annotations;
+
+    #[test]
+    fn visible_virtual_files_handles_leading_cut_and_trailing_cut_header() {
+        let code = concat!(
+            "// @filename: a.ts\n",
+            "// ---cut-start---\n",
+            "type Hidden = number;\n",
+            "// ---cut-end---\n",
+            "export const x: Hidden = 1;\n",
+            "// @filename: b.ts\n",
+            "export const y = 2;\n",
+            "// ---cut-after---\n",
+            "// @filename: c.ts",
+        );
+        let parsed = parse_code_annotations(code, None, true);
+        let names: Vec<&str> = visible_virtual_files(&parsed, code.split('\n').count(), true)
+            .into_iter()
+            .map(|f| f.name.as_str())
+            .collect();
+        assert_eq!(names, vec!["a.ts", "b.ts"]);
+    }
 }
