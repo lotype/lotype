@@ -261,7 +261,7 @@ pub(crate) fn build_text_decoration(
     }
 
     for diagnostic in &parsed.diagnostics {
-        if fold && parsed.is_cut_line(diagnostic.after_line) {
+        if fold && diagnostic_is_cut(parsed, text, diagnostic) {
             continue;
         }
         let range = &diagnostic.target_range;
@@ -333,7 +333,7 @@ pub(crate) fn build_text_decoration(
         });
     }
     for diagnostic in &parsed.diagnostics {
-        if fold && parsed.is_cut_line(diagnostic.after_line) {
+        if fold && diagnostic_is_cut(parsed, text, diagnostic) {
             continue;
         }
         interlines.push(Interline {
@@ -410,4 +410,20 @@ pub(crate) fn severity_ink(severity: Severity, cx: &App) -> Hsla {
         Severity::Info => status.info(cx),
         Severity::Hint => status.hint(cx),
     }
+}
+
+fn diagnostic_is_cut(
+    parsed: &ParsedCode,
+    text: &str,
+    diagnostic: &crate::analyzer::DiagnosticAnnotation,
+) -> bool {
+    if parsed.is_cut_line(diagnostic.after_line) {
+        return true;
+    }
+    let start = diagnostic.target_range.start.min(text.len());
+    let target_line = text.as_bytes()[..start]
+        .iter()
+        .filter(|&&b| b == b'\n')
+        .count();
+    parsed.is_cut_line(target_line)
 }
