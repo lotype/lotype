@@ -452,10 +452,14 @@ mod tests {
             parse_hover_directive("@hover x: number"),
             Some(("x".into(), "number".into(), None))
         );
-        let items = parse_inline_completions("slice(start: number, end: number) | () | : bad | trim()");
+        let items =
+            parse_inline_completions("slice(start: number, end: number) | () | : bad | trim()");
         assert_eq!(items.len(), 2);
         assert_eq!(items[0].label, "slice");
-        assert_eq!(items[0].detail.as_deref(), Some("(start: number, end: number)"));
+        assert_eq!(
+            items[0].detail.as_deref(),
+            Some("(start: number, end: number)")
+        );
         assert_eq!(items[1].label, "trim");
         assert_eq!(find_symbol_in_line("let x = 1;", 0, ""), None);
     }

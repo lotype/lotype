@@ -462,10 +462,7 @@ mod tests {
         let mut symbols = HashMap::new();
         let line = "func add(a int, b int) int { return a + b }";
         parse_fn_decl(LangFamily::Go, line, &[line], 0, &None, &mut symbols);
-        assert_eq!(
-            symbols["add"].signature,
-            "func add(a int, b int) int"
-        );
+        assert_eq!(symbols["add"].signature, "func add(a int, b int) int");
         assert_eq!(symbols["add"].return_type.as_deref(), Some("int"));
 
         let mut void_syms = HashMap::new();
