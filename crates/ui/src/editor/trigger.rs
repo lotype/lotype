@@ -80,6 +80,9 @@ pub(crate) struct TriggerState {
     pub(super) triggers: Vec<InlineTrigger>,
     highlighted: usize,
     active: Option<(usize, BlockId, usize, String)>,
+    /// Match computed during `place_trigger_menu` and consumed by `trigger_menu`
+    /// in the same render pass so `suggest` is not called twice per frame.
+    cached: Option<(usize, usize, InlineTriggerQuery, Vec<InlineTriggerItem>)>,
     /// `(trigger_idx, block_id, prefix_ordinal)` dismissed via Escape until
     /// the caret leaves that specific unclosed trigger occurrence.
     dismissed: Option<(usize, BlockId, usize)>,
@@ -117,7 +120,7 @@ impl EditorView {
     /// ancestors along the path and placing the caret at the start of its text
     /// when it holds inline content.
     pub fn scroll_to_block(&mut self, block: BlockId, cx: &mut Context<Self>) {
-        let doc = self.editor().document();
+        let doc = self.editor.document();
         let mut ancestors = Vec::new();
         let mut cursor = doc.parent(block).ok().flatten();
         while let Some(ancestor) = cursor {
@@ -141,7 +144,9 @@ impl EditorView {
         for ancestor in ancestors {
             self.closed.remove(&ancestor);
         }
-        if let Some(target) = target_text {
+        if self.ai.session.is_none()
+            && let Some(target) = target_text
+        {
             self.editor
                 .set_selection(Some(Selection::caret(Pos::new(target, 0))))
                 .ok();
