@@ -8,6 +8,7 @@ use serde_json::{Value, json};
 fn session(editor: &Editor) -> AiSession {
     let mut session = AiSession::for_selection(editor).unwrap();
     let request = session.prompt("Fix spelling").unwrap();
+    assert!(!request.system.contains("+    "));
     assert_eq!(
         request
             .tools
